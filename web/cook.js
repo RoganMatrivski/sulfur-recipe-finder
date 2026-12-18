@@ -266,3 +266,103 @@ export function bagLP({ start, acts }, { by = 'used', must = null } = {}) {
   const lp = (obj, extra) => `Maximize\n obj: ${lin(obj)}\nSubject To\n${[...rows, ...extra].join('\n') || ' none: 0 x0 >= 0'}\n${tail}`;
   return { primary: lp(first, []), secondary: lp(second, [` floor: ${lin(first)} >= __FLOOR__`]) };
 }
+
+// Clear my bag with one choice per recipe (the optional "share cooked items" mode, exact solver only). Unlike
+// bagLP, everything cooked goes into one shared stock, so a bulk recipe (Flesh ×4 → Mystery Meat ×3) can feed
+// several dishes, and a step's extra output isn't lost.
+// Leftovers: what remains of your bag's items (and of anything failing ok). Something failing ok (Buttermilk or a
+// 2×1 dish in 1×1 mode) is cooked only to feed another recipe. Cooked dishes passing ok are results: each one
+// left at the end adds its healing.
+// x_j = times recipe j runs; y_k = how much of one member fills a group input ("Any Flesh").
+// Returns { lp: {primary, secondary}, plan(cols) } where plan turns the solver's columns into a plan.
+export function recipeModel(inv, D, { ok = () => true, by = 'used', must = null } = {}) {
+  // Recipes you can reach from the bag, cooking along the way.
+  const avail = new Set(inv.keys()), fills = (i) => (isGroup(i.n, D) ? [...members(i.n, D), i.n] : [i.n]).filter((n) => avail.has(n));
+  const recs = [];
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const r of D.recipes) if (!recs.includes(r) && r.in.every((i) => fills(i).length)) {
+      recs.push(r); grew = true; for (const o of r.out) avail.add(o.n);
+    }
+  }
+  const items = [...avail], start = (n) => inv.get(n) || 0;
+  const counted = (n) => inv.has(n) || !ok(n), heal = (n) => (counted(n) ? 0 : score({ n, q: 1 }, D).total);
+  // Columns: x per recipe, then y per (recipe, group input, member).
+  const cols = recs.map((r, j) => ({ name: `x${j}`, r }));
+  const ys = [];
+  recs.forEach((r, j) => r.in.forEach((i, k) => { if (isGroup(i.n, D)) for (const m of fills(i)) ys.push({ name: `y${ys.length}`, j, k, m }); }));
+  // Per item: what one unit of each column takes (+) or makes (-).
+  const flow = new Map(items.map((n) => [n, new Map()]));
+  const add = (n, col, q) => { const f = flow.get(n); f.set(col, (f.get(col) || 0) + q); };
+  recs.forEach((r, j) => { for (const i of r.in) if (!isGroup(i.n, D)) add(i.n, `x${j}`, i.q); for (const o of r.out) add(o.n, `x${j}`, -o.q); });
+  for (const y of ys) add(y.m, y.name, 1);
+  const lin = (m) => [...m].filter(([, q]) => q).map(([c, q]) => `${q < 0 ? '-' : '+'} ${Math.abs(q)} ${c}`).join(' ') || '0 x0';
+  // Goals per column: items cleared (counted items taken minus made) and healing of results left at the end.
+  const used = new Map(), hl = new Map();
+  for (const [n, f] of flow) for (const [c, q] of f) {
+    if (counted(n)) used.set(c, (used.get(c) || 0) + q);
+    else if (heal(n)) hl.set(c, (hl.get(c) || 0) - q * heal(n));
+  }
+  const rows = [];
+  let s = 0;
+  for (const [n, f] of flow) if ([...f.values()].some(Boolean)) {
+    rows.push(` s${s}: ${lin(f)} <= ${start(n)}`);
+    // Something the filter rejects (a 2×1 dish in 1×1 mode) may be cooked only to feed another recipe: you never
+    // end with more of it than you had. Otherwise cooking it would just shrink the leftover count.
+    if (!ok(n)) rows.push(` k${s}: ${lin(f)} >= 0`);
+    s++;
+  }
+  recs.forEach((r, j) => r.in.forEach((i, k) => {
+    if (!isGroup(i.n, D)) return;
+    const m = new Map(ys.filter((y) => y.j === j && y.k === k).map((y) => [y.name, 1])); m.set(`x${j}`, -i.q);
+    rows.push(` g${j}_${k}: ${lin(m)} = 0`);
+  }));
+  if (must && flow.has(must)) rows.push(` must: ${lin(new Map([...flow.get(must)].map(([c, q]) => [c, -q])))} >= 1`);
+  else if (must) rows.push(' must: 0 x0 >= 1');
+  const names = [...cols.map((c) => c.name), ...ys.map((y) => y.name)], top = 10 * [...inv.values()].reduce((a, b) => a + b, 0) + 10;
+  const tail = `Bounds\n${names.map((c) => ` 0 <= ${c} <= ${top}`).join('\n')}\nGenerals\n ${names.join(' ')}\nEnd`;
+  const [first, second] = by === 'heal' ? [hl, used] : [used, hl];
+  const lp = (obj, extra) => `Maximize\n obj: ${lin(obj)}\nSubject To\n${[...rows, ...extra].join('\n') || ' none: 0 x0 >= 0'}\n${tail}`;
+
+  // Solver columns -> plan: steps in an order they can be cooked (cookable: false if none), what is left,
+  // the dishes you end up with, items cleared and healing.
+  const plan = (sol) => {
+    const v = (c) => Math.round(sol[c] || 0), stock = new Map(items.map((n) => [n, start(n)]));
+    const runs = recs.map((r, j) => v(`x${j}`)), yl = new Map(ys.map((y) => [y, v(y.name)]));
+    const steps = [];
+    for (let moved = true; moved;) {
+      moved = false;
+      recs.forEach((r, j) => {
+        while (runs[j]) {
+          // One run: take each input from stock (a group input from its members, as the solver split it).
+          const take = [];
+          for (const [k, i] of r.in.entries()) {
+            if (!isGroup(i.n, D)) { take.push([i.n, i.q]); continue; }
+            let need = i.q;
+            for (const y of ys) if (need && y.j === j && y.k === k) { const q = Math.min(need, yl.get(y)); if (q) { take.push([y.m, q, y]); need -= q; } }
+            if (need) return;
+          }
+          const tot = new Map(); for (const [n, q] of take) tot.set(n, (tot.get(n) || 0) + q);
+          if ([...tot].some(([n, q]) => stock.get(n) < q)) return;
+          for (const [n, q, y] of take) { stock.set(n, stock.get(n) - q); if (y) yl.set(y, yl.get(y) - q); }
+          for (const o of r.out) stock.set(o.n, stock.get(o.n) + o.q);
+          runs[j]--; moved = true;
+          const last = steps[steps.length - 1];
+          if (last && last.rec === r) { last.times++; for (const [n, q] of tot) last.uses.set(n, (last.uses.get(n) || 0) + q); }
+          else steps.push({ rec: r, times: 1, uses: tot });
+        }
+      });
+    }
+    const left = new Map(), made = new Map();
+    let cleared = 0, healing = 0;
+    for (const [n, q] of stock) {
+      if (counted(n)) { if (q) left.set(n, q); cleared += start(n) - q; }
+      else if (q) { made.set(n, q); healing += q * heal(n); }
+    }
+    return {
+      steps: steps.map((st) => ({ rec: st.rec, times: st.times, uses: [...st.uses].map(([n, q]) => ({ n, q })), out: st.rec.out.map((o) => ({ n: o.n, q: o.q * st.times })) })),
+      left, made, used: cleared, heal: healing, cookable: runs.every((t) => !t),
+    };
+  };
+  return { lp: { primary: lp(first, []), secondary: lp(second, [` floor: ${lin(first)} >= __FLOOR__`]) }, plan, size: { recipes: recs.length, columns: names.length } };
+}

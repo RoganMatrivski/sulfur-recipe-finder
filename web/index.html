@@ -69,13 +69,13 @@
 
 <script type="module">
 import { PICK } from './match.js';
-import { matchRecipes, flows, routes, score, byScore, recipeUses, clearBag, bagActs, bagLP, bagResult } from './cook.js';
+import { matchRecipes, flows, routes, score, byScore, recipeUses, clearBag, bagActs, bagLP, bagResult, recipeModel } from './cook.js';
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const NONE = '';
 let D, ICONS, found = [], gridsInfo = [], imgSize = null, lastInv = null, lastBag = null;
-let bagBy = 'used', bagMust = ''; // Clear my bag options, kept while the screenshot or picks change
+let bagBy = 'used', bagMust = '', bagShare = false; // Clear my bag options, kept while the screenshot or picks change
 const NOISE = 0.4; // a box matching nothing better than this is shown as unclear
 
 const loadImg = (src) => new Promise((ok, bad) => { const i = new Image(); i.onload = () => ok(i); i.onerror = bad; i.src = src; });
@@ -202,17 +202,32 @@ function drawBag(inv, rs) {
   res.append(el('h2', '', 'Clear my bag'), sec);
   const dishes = [...new Set(rs.filter((r) => !r.miss.length).map((r) => r.target))].sort();
   if (!dishes.includes(bagMust)) bagMust = '';
-  const opts = el('p', 'opts'), by = el('select'), must = el('select');
+  const opts = el('p', 'opts'), by = el('select'), must = el('select'), share = el('input');
+  share.type = 'checkbox'; share.checked = bagShare;
   by.append(new Option('fewest leftovers', 'used'), new Option('most healing', 'heal')); by.value = bagBy;
   must.append(new Option('— anything —', '')); for (const n of dishes) must.append(new Option(n, n)); must.value = bagMust;
   const lab = (text, input) => { const l = el('label', '', text + ' '); l.append(input); return l; };
-  opts.append(lab('Aim for', by), ' ', lab('Must include', must));
+  const shareL = el('label'); shareL.append(share, ' share cooked items between dishes (slower, one choice per recipe)');
+  opts.append(lab('Aim for', by), ' ', lab('Must include', must), ' ', shareL);
+  share.onchange = () => { bagShare = share.checked; fill(); };
   by.onchange = () => { bagBy = by.value; fill(); };
   must.onchange = () => { bagMust = must.value; fill(); };
   const out = el('div'); sec.append(opts, out);
   const fill = async () => {
     const o = { by: bagBy, must: bagMust || null }, r = clearBag(inv, D, { ok: small, rs, ...o }), id = ++bagRun;
     const show = (r, note) => { out.innerHTML = ''; out.append(bagEl(inv, r, note)); };
+    if (bagShare && r.actions.length) {
+      // Optional mode: one choice per recipe, everything cooked shared (exact solver only).
+      show(r, ' (quick plan; working out the shared plan…)');
+      const m = recipeModel(inv, D, { ok: small, ...o }), s = await solveExact(m.lp);
+      if (id !== bagRun) return;
+      if (s.error) return show(r, ` (quick plan; the shared plan failed: ${s.error}).`);
+      const p = m.plan(s.cols);
+      if (!p.cookable) return show(r, ' (quick plan; the shared plan could not be put in cooking order).');
+      out.innerHTML = '';
+      out.append(sharedEl(inv, p, s.proven ? ' (shared plan, checked every combination: the best possible).' : ' (shared plan, best found within the time limit).'));
+      return;
+    }
     // The quick search answers at once; if it couldn't check every combination, the exact solver (HiGHS, in a
     // worker) replaces it when done. Its answer is kept only if it is at least as good and can be cooked in order.
     if (r.exact || !r.actions.length) return show(r, '.');
@@ -228,6 +243,28 @@ function drawBag(inv, rs) {
   };
   fill();
 }
+// A shared plan (recipeModel): numbered cooking steps (totals when a step runs several times), then what you get.
+function sharedEl(inv, p, note) {
+  lastBag = p;
+  const total = [...inv.values()].reduce((a, b) => a + b, 0), leftN = [...p.left.values()].reduce((a, b) => a + b, 0);
+  if (!p.steps.length) return el('p', '', 'Nothing to cook with these ingredients yet.');
+  const box = el('div', 'bag');
+  box.append(el('p', '', `Cook these to leave ${leftN} of your ${total} items (${p.heal} healing in total)` + note));
+  const ol = el('ol'), made = new Set();
+  for (const st of p.steps) {
+    const li = el('li'), b = el('b', '', `${st.times}× `);
+    li.append(b); step(li, st, made);
+    if (st.times > 1) li.append(el('span', 'steps', ' (totals)'));
+    for (const o of st.out) made.add(o.n);
+    ol.append(li);
+  }
+  box.append(ol);
+  const got = el('div'); got.append('You end up with: ');
+  [...p.made].forEach(([n, q], k) => { if (k) got.append(', '); got.append(icon(n), ` ${n} ×${q}`); });
+  box.append(got, el('div', 'why', p.left.size ? 'Left over: ' + [...p.left].map(([n, q]) => `${n} ×${q}`).join(', ') : 'Nothing left over.'));
+  return box;
+}
+
 // Exact Clear my bag runs in its own worker, started the first time it is needed (it loads a 4 MB solver).
 let bagWorker, bagRun = 0, solveN = 0;
 const solveExact = (lp) => new Promise((ok) => {
@@ -335,10 +372,16 @@ $('debug').onclick = async () => {
     options: { small: $('small').checked, sort: sortMode(), withOne: $('withOne').checked, bagBy, bagMust },
     items: found.map((f) => ({ g: f.g, box: [f.b.x, f.b.y, f.b.w, f.b.h], pick: f.pick, top: f.top.slice(0, 3).map((t) => `${t.name}:${t.d.toFixed(3)}`) })),
     inventory: lastInv && Object.fromEntries(lastInv),
-    clearBag: lastBag && { heal: lastBag.heal, exact: lastBag.exact, mustFailed: lastBag.mustFailed, solver: lastBag.solver || 'search',
+    clearBag: lastBag && (lastBag.steps ? {
+      solver: 'highs-shared', heal: lastBag.heal,
+      steps: lastBag.steps.map((st) => `${st.times}x ` + st.uses.map((u) => `${u.n} x${u.q}`).join(' + ') + ' -> ' + st.out.map((o) => `${o.n} x${o.q}`).join(' + ')),
+      made: Object.fromEntries(lastBag.made), left: Object.fromEntries(lastBag.left),
+    } : {
+      heal: lastBag.heal, exact: lastBag.exact, mustFailed: lastBag.mustFailed, solver: lastBag.solver || 'search',
       actions: lastBag.actions.map((a) => `${a.times}x ${a.route.target}${a.mid ? ' (ingredient)' : ''}: ` +
         a.route.steps.map((st) => st.uses.map((u) => `${u.n} x${u.q}`).join(' + ') + ' -> ' + st.out.map((o) => `${o.n} x${o.q}`).join(' + ')).join(' | ')),
-      left: Object.fromEntries(lastBag.left) },
+      left: Object.fromEntries(lastBag.left),
+    }),
   };
   const text = JSON.stringify(info, null, 1);
   try { await navigator.clipboard.writeText(text); $('debugMsg').textContent = 'Copied. Paste it into your report.'; $('debugText').hidden = true; }

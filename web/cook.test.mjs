@@ -182,3 +182,20 @@ test('exact solver (HiGHS): same answers as clearBag on the small cases', async 
   assert.deepEqual((await exactBag(inv2, T2, { by: 'heal' })).actions.map((a) => a.out.n), ['Burger']);
   assert.deepEqual((await exactBag(inv2, T2, { must: 'Burger' })).actions.map((a) => a.out.n), ['Burger']);
 });
+import { recipeModel } from './cook.js';
+test('shared plan (one choice per recipe): a bulk recipe feeds several dishes; filtered items only as ingredients', async () => {
+  const T = { gm: {}, recipes: [
+    { in: [{ n: 'Flesh', q: 2 }], out: [{ n: 'Meat', q: 1 }] },
+    { in: [{ n: 'Flesh', q: 4 }], out: [{ n: 'Meat', q: 3 }] },
+    { in: [{ n: 'Meat', q: 1 }, { n: 'Spice', q: 1 }], out: [{ n: 'Taco', q: 2 }] },
+    { in: [{ n: 'Spice', q: 1 }], out: [{ n: 'Dust', q: 1 }] }],
+    info: { Taco: { e: ['Gives 20 health over 5 seconds.'] } } };
+  const inv = new Map([['Flesh', 4], ['Spice', 3]]);
+  for (const ok of [() => true, (n) => n === 'Taco']) {
+    const m = recipeModel(inv, T, { ok }), s = await solveBag(m.lp), p = m.plan(s.cols);
+    assert.equal(p.cookable, true);
+    assert.deepEqual(p.steps.map((st) => [st.out[0].n, st.times]), [['Meat', 1], ['Taco', 3]]); // 4 → 3 Meat, all 3 used
+    assert.deepEqual([p.left.size, [...p.made]], [0, [['Taco', 6]]]);
+    assert.equal(p.heal, 120);
+  }
+});

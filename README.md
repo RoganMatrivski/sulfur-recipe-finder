@@ -33,7 +33,7 @@ Open <http://127.0.0.1:8080/web/> (port 8000 for Python). Upload a screenshot, o
 - **Full screenshots work.** Every inventory grid on screen (your bag, storage, a trader) is read, and their items are pooled.
 - **Any resolution.** The page measures the grid size from the screenshot, so display size and DPI don't matter.
 - **Fix mistakes.** Every found item has a drop-down to correct it. Unclear boxes (scenery, clothes, tools) are tucked into a closed list per grid.
-- **Clear my bag** plans which dishes to cook to leave the fewest items (or get the most healing). A quick search answers at once; for big bags an exact solver ([HiGHS](https://highs.dev/), 4 MB of WebAssembly, loaded only then) checks every combination and replaces it with the best possible plan.
+- **Clear my bag** plans which dishes to cook to leave the fewest items (or get the most healing). A quick search answers at once; for big bags an exact solver ([HiGHS](https://highs.dev/), 4 MB of WebAssembly, loaded only then) checks every combination and replaces it with the best possible plan. Tick *share cooked items between dishes* to plan recipe by recipe instead: cooked items (a bulk Mystery Meat, spare Bread) can then feed several dishes. Slower, solver only.
 
 ### Known limits
 
