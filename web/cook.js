@@ -140,7 +140,10 @@ export function byScore(mode, outOf, D) {
 // How many items from your inventory a recipe consumes (what you have of each input, up to what it needs).
 export const recipeUses = (r, inv, D) => r.in.reduce((s, i) => s + Math.min(i.q, have(i, inv, D)), 0);
 // "Clear my bag": the set of dishes (each made by its route(), possibly repeated)
-// that together consume the most items from inv without over-using any. Ties go to more total healing.
+// that together leave the fewest items in inv without over-using any. Ties go to more total healing.
+// A dish whose result another dish takes from the bag (Spice Mix, Mystery Meat...) is an intermediate: its result
+// goes back into the shared stock, so other dishes can use it; it earns no healing, and if nothing uses it, it
+// counts as left over. So final dishes come first.
 // by: 'heal' ranks by total healing first (ties: more items used). must: a dish name that has to be in the
 // plan (its best-scoring route is chosen together with the rest); if it can't be made, mustFailed is set.
 // Searches combinations (greedy picks can block better ones), remembering explored states; after `limit`
@@ -149,47 +152,82 @@ export const recipeUses = (r, inv, D) => r.in.reduce((s, i) => s + Math.min(i.q,
 export function clearBag(inv, D, { limit = 200000, ok = () => true, by = 'used', must = null, rs = routes(inv, D, { ok, maxMiss: 0, keep: 3 }) } = {}) {
   const names = [...inv.keys()], at = new Map(names.map((n, k) => [n, k]));
   const vec = (pairs) => { const v = new Array(names.length).fill(0); for (const [n, q] of pairs) { if (!at.has(n)) return null; v[at.get(n)] += q; } return v; };
-  const acts = [];
+  let acts = [];
   for (const r of rs.flatMap((r) => [r, ...(r.alts || [])])) {
-    const v = r.miss.length ? null : vec(r.take);
-    if (v && ok(r.target)) acts.push({ route: r, v, out: r.out, used: r.used, heal: score(r.out, D).total });
+    const c = r.miss.length ? null : vec(r.take);
+    if (c && ok(r.target)) acts.push({ route: r, c, out: r.out, used: r.used, heal: score(r.out, D).total });
   }
+  // c: what the dish takes from stock; v: net change (an intermediate gives its result back).
+  const pooled = new Set(acts.flatMap((a) => a.route.take.map(([n]) => n)));
+  for (const a of acts) {
+    a.v = a.c.slice();
+    if (pooled.has(a.out.n)) { a.v[at.get(a.out.n)] -= a.out.q; a.used -= a.out.q; a.heal = 0; a.mid = true; }
+  }
+  // Makers of an intermediate must come before the dishes using it (the search only goes forward through acts):
+  // deeper intermediates first. shortcut: cycles between intermediates are cut, so such a chain may be missed.
+  const height = new Map(), h = (n, seen = new Set()) => {
+    if (height.has(n)) return height.get(n);
+    if (seen.has(n)) return 0;
+    seen.add(n);
+    const v = 1 + Math.max(0, ...acts.filter((a) => a.mid && a.route.take.some(([t]) => t === n)).map((a) => h(a.out.n, seen)));
+    height.set(n, v); return v;
+  };
   const better = by === 'heal' ? (a, b) => a.heal > b.heal || (a.heal === b.heal && a.used > b.used)
     : (a, b) => a.used > b.used || (a.used === b.used && a.heal > b.heal);
-  acts.sort((a, b) => (better(a, b) ? -1 : better(b, a) ? 1 : 0));
-  const memo = new Map(); let nodes = 0, exact = true;
-  // Best combination using actions k.. (non-decreasing order, so each combination is tried once).
-  const go = (k, stock) => {
-    const key = k + '|' + stock.join();
-    if (memo.has(key)) return memo.get(key);
-    let best = { used: 0, heal: 0, list: [] };
-    for (let j = k; j < acts.length; j++) {
-      if (++nodes > limit) { exact = false; break; }
+  const lvl = (a) => (a.mid ? h(a.out.n) : 0);
+  acts.sort((a, b) => lvl(b) - lvl(a) || (better(a, b) ? -1 : better(b, a) ? 1 : 0));
+  // Branch and bound over combinations (actions in non-decreasing order, so each is tried once). A branch is cut
+  // when even its best case can't beat the best plan found so far: only items some later action takes can still
+  // go, and healing per item taken is capped by the best remaining dish (times what intermediates can multiply).
+  const N = names.length, sum = (v) => v.reduce((x, y) => x + y, 0);
+  const reach = new Array(acts.length + 1), rate = new Array(acts.length + 1);
+  reach[acts.length] = new Array(N).fill(false); rate[acts.length] = 0;
+  for (let j = acts.length - 1; j >= 0; j--) {
+    reach[j] = reach[j + 1].map((r, x) => r || acts[j].c[x] > 0);
+    rate[j] = Math.max(rate[j + 1], acts[j].mid ? 0 : acts[j].heal / sum(acts[j].c));
+  }
+  const grow = acts.reduce((g, a) => (a.mid ? g * Math.max(1, a.out.q / sum(a.c)) : g), 1);
+  const main = by === 'heal' ? (p) => p.heal : (p) => p.used;
+  const bound = (k, stock) => { let s = 0; for (let x = 0; x < N; x++) if (reach[k][x]) s += stock[x]; return by === 'heal' ? s * grow * rate[k] : s; };
+  let nodes = 0, exact = true, best = null, noMid = false;
+  const list = [];
+  const go = (k, stock, used, heal) => {
+    if (++nodes > limit) { exact = false; return; }
+    const cur = { used, heal };
+    if (!best || better(cur, best)) best = { used, heal, list: list.slice() };
+    if (main(cur) + bound(k, stock) < main(best)) return;
+    for (let j = k; j < acts.length && nodes <= limit; j++) {
       const a = acts[j];
-      if (a.v.some((q, x) => q > stock[x])) continue;
-      const sub = go(j, stock.map((s, x) => s - a.v[x]));
-      const cand = { used: sub.used + a.used, heal: sub.heal + a.heal, list: [j, ...sub.list] };
-      if (better(cand, best)) best = cand;
+      if ((noMid && a.mid) || a.c.some((q, x) => q > stock[x])) continue;
+      for (let x = 0; x < N; x++) stock[x] -= a.v[x];
+      list.push(j); go(j, stock, used + a.used, heal + a.heal); list.pop();
+      for (let x = 0; x < N; x++) stock[x] += a.v[x];
     }
-    memo.set(key, best);
-    return best;
   };
   const start = names.map((n) => inv.get(n));
-  let best = { used: 0, heal: 0, list: [] }, mustFailed = false;
-  if (!must) best = go(0, start);
+  let mustFailed = false;
+  // Final dishes alone first (half the budget): intermediates come first in acts, so without this the search
+  // can spend its whole budget on plans built around them before it finds a good plain one to cut against.
+  const run = (k, stock, used, heal) => {
+    const all = limit; limit = all / 2; noMid = true; go(k, stock.slice(), used, heal);
+    const miss = !exact; nodes = 0; exact = true; limit = all; noMid = false; go(k, stock, used, heal);
+    exact = exact && !miss;
+  };
+  if (!must) run(0, start, 0, 0);
   else {
     // Each kept route of the must dish, then the best plan for what is left; the search limit is per route.
-    const own = acts.map((a, j) => j).filter((j) => acts[j].route.target === must);
+    const own = acts.map((a, j) => j).filter((j) => acts[j].route.target === must && !acts[j].c.some((q, x) => q > start[x]));
     for (const j of own) {
-      nodes = 0;
-      const sub = go(0, start.map((s, x) => s - acts[j].v[x]));
-      const cand = { used: sub.used + acts[j].used, heal: sub.heal + acts[j].heal, list: [j, ...sub.list] };
-      if (best.list.length === 0 || better(cand, best)) best = cand;
+      nodes = 0; list.push(j);
+      run(0, start.map((s, x) => s - acts[j].v[x]), acts[j].used, acts[j].heal);
+      list.pop();
     }
     mustFailed = !own.length;
   }
+  if (!best || (must && !best.list.length)) best = { used: 0, heal: 0, list: [] };
   const counts = new Map(); for (const j of best.list) counts.set(j, (counts.get(j) || 0) + 1);
   const left = new Map(inv); for (const j of best.list) acts[j].v.forEach((q, x) => { if (q) left.set(names[x], left.get(names[x]) - q); });
+  acts.forEach((a) => (a.used = a.route.used)); // report what each dish takes, not its net
   for (const [n, q] of left) if (!q) left.delete(n);
   return { actions: [...counts].map(([j, times]) => ({ ...acts[j], times })), used: best.used, heal: best.heal, left, exact, mustFailed };
 }

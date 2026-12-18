@@ -203,7 +203,7 @@ function drawBag(inv, rs) {
   const dishes = [...new Set(rs.filter((r) => !r.miss.length).map((r) => r.target))].sort();
   if (!dishes.includes(bagMust)) bagMust = '';
   const opts = el('p', 'opts'), by = el('select'), must = el('select');
-  by.append(new Option('most items used', 'used'), new Option('most healing', 'heal')); by.value = bagBy;
+  by.append(new Option('fewest leftovers', 'used'), new Option('most healing', 'heal')); by.value = bagBy;
   must.append(new Option('— anything —', '')); for (const n of dishes) must.append(new Option(n, n)); must.value = bagMust;
   const lab = (text, input) => { const l = el('label', '', text + ' '); l.append(input); return l; };
   opts.append(lab('Aim for', by), ' ', lab('Must include', must));
@@ -218,13 +218,15 @@ function bagEl(inv, r) {
   const total = [...inv.values()].reduce((a, b) => a + b, 0);
   if (!r.actions.length) return el('p', '', 'Nothing to cook with these ingredients yet.');
   const box = el('div', 'bag');
-  box.append(el('p', '', `Cook these to use ${r.used} of your ${total} items (${r.heal} healing in total)` +
+  const leftN = [...r.left.values()].reduce((a, b) => a + b, 0);
+  box.append(el('p', '', `Cook these to leave ${leftN} of your ${total} items (${r.heal} healing in total)` +
     (r.exact ? '.' : ' (best found; your bag has too many combinations to check them all).')));
   const ol = el('ol');
   for (const a of r.actions) {
     const li = el('li'), b = el('b');
     b.append(`${a.times}× `, icon(a.out.n), ` ${a.out.n}`);
     li.append(b, ` (makes ${a.out.q * a.times}, uses ${a.used * a.times} items)`);
+    if (a.mid) li.append(' ', el('span', 'warn', 'ingredient for the dishes below'));
     if (a.times > 1) li.append(el('div', 'steps', 'each time:'));
     li.append(stepsEl(a.route, 'steps'));
     ol.append(li);
@@ -305,12 +307,14 @@ const small = (n) => !$('small').checked || String(D.info[n]?.s) === '1,1';
 $('debug').onclick = async () => {
   const info = {
     page: location.href, when: new Date().toISOString(), ua: navigator.userAgent, dpr: devicePixelRatio,
-    data: { recipes: D.recipes.length, icons: ICONS.length }, image: imgSize, grids: gridsInfo,
+    data: { recipes: D.recipes.length, icons: ICONS.length }, image: imgSize, grids: gridsInfo.map((g) => g && { x0: g.x0, y0: g.y0, x1: g.x1, y1: g.y1, cell: g.cell, cols: g.vs.length - 1, rows: g.hs.length - 1 }),
     options: { small: $('small').checked, sort: sortMode(), withOne: $('withOne').checked, bagBy, bagMust },
     items: found.map((f) => ({ g: f.g, box: [f.b.x, f.b.y, f.b.w, f.b.h], pick: f.pick, top: f.top.slice(0, 3).map((t) => `${t.name}:${t.d.toFixed(3)}`) })),
     inventory: lastInv && Object.fromEntries(lastInv),
-    clearBag: lastBag && { used: lastBag.used, heal: lastBag.heal, exact: lastBag.exact, mustFailed: lastBag.mustFailed,
-      actions: lastBag.actions.map((a) => `${a.times}x ${a.route.target}: ` + a.route.steps.map((st) => st.uses.map((u) => `${u.n} x${u.q}`).join(' + ')).join(' | ')) },
+    clearBag: lastBag && { heal: lastBag.heal, exact: lastBag.exact, mustFailed: lastBag.mustFailed,
+      actions: lastBag.actions.map((a) => `${a.times}x ${a.route.target}${a.mid ? ' (ingredient)' : ''}: ` +
+        a.route.steps.map((st) => st.uses.map((u) => `${u.n} x${u.q}`).join(' + ') + ' -> ' + st.out.map((o) => `${o.n} x${o.q}`).join(' + ')).join(' | ')),
+      left: Object.fromEntries(lastBag.left) },
   };
   const text = JSON.stringify(info, null, 1);
   try { await navigator.clipboard.writeText(text); $('debugMsg').textContent = 'Copied. Paste it into your report.'; $('debugText').hidden = true; }

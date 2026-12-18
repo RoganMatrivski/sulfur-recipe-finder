@@ -143,3 +143,16 @@ test('clearBag: must-include dish and rank by healing', () => {
   assert.deepEqual([m.actions.map((a) => a.out.n), m.used, m.mustFailed], [['Burger'], 2, false]);
   assert.equal(clearBag(inv, T, { must: 'Cake' }).mustFailed, true);
 });
+test('clearBag: an intermediate it cooks feeds another dish; intermediates earn no healing', () => {
+  const T = { gm: {}, recipes: [
+    { in: [{ n: 'Salt', q: 1 }, { n: 'Pepper', q: 1 }], out: [{ n: 'Spice', q: 1 }] },
+    { in: [{ n: 'Meat', q: 1 }, { n: 'Spice', q: 1 }], out: [{ n: 'Taco', q: 2 }] }],
+    info: { Taco: { e: ['Gives 20 health over 5 seconds.'] }, Spice: { e: ['Gives 5 health over 5 seconds.'] } } };
+  const inv = new Map([['Meat', 2], ['Spice', 1], ['Salt', 1], ['Pepper', 1]]);
+  for (const by of ['used', 'heal']) {
+    const r = clearBag(inv, T, { by });
+    assert.equal(r.left.size, 0, by);
+    assert.deepEqual(r.actions.map((a) => [a.out.n, a.times]).sort(), [['Spice', 1], ['Taco', 2]], by);
+    assert.equal(r.heal, 80, by); // 4 tacos; the Spice made on the way counts nothing
+  }
+});
