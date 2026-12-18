@@ -156,3 +156,29 @@ test('clearBag: an intermediate it cooks feeds another dish; intermediates earn 
     assert.equal(r.heal, 80, by); // 4 tacos; the Spice made on the way counts nothing
   }
 });
+import { bagActs, bagLP, bagResult } from './cook.js';
+import { solveBag } from './bag.solve.js';
+const exactBag = async (inv, T, opts = {}) => {
+  const bag = bagActs(inv, T), s = await solveBag(bagLP(bag, opts));
+  return { ...bagResult(bag, new Map(bag.acts.map((a, j) => [a, s.x[j] || 0]))), proven: s.proven };
+};
+test('exact solver (HiGHS): same answers as clearBag on the small cases', async () => {
+  const T = { gm: {}, recipes: [
+    { in: [{ n: 'Salt', q: 1 }, { n: 'Pepper', q: 1 }], out: [{ n: 'Spice', q: 1 }] },
+    { in: [{ n: 'Meat', q: 1 }, { n: 'Spice', q: 1 }], out: [{ n: 'Taco', q: 2 }] }],
+    info: { Taco: { e: ['Gives 20 health over 5 seconds.'] } } };
+  const inv = new Map([['Meat', 2], ['Spice', 1], ['Salt', 1], ['Pepper', 1]]);
+  const r = await exactBag(inv, T);
+  assert.deepEqual([r.left.size, r.heal, r.proven], [0, 80, true]);
+  assert.deepEqual(r.actions.map((a) => [a.out.n, a.times]), [['Spice', 1], ['Taco', 2]]);
+  const bag = bagActs(inv, T), taco = bag.acts.find((a) => a.out.n === 'Taco');
+  assert.equal(bagResult(bag, new Map([[taco, 3]])).cookable, false); // 3 tacos need 3 Spice, only 1 (and no maker)
+  const T2 = { gm: {}, recipes: [
+    { in: [{ n: 'Meat', q: 1 }, { n: 'Carrot', q: 2 }], out: [{ n: 'Stew', q: 1 }] },
+    { in: [{ n: 'Meat', q: 1 }, { n: 'Bun', q: 1 }], out: [{ n: 'Burger', q: 1 }] }],
+    info: { Stew: { e: ['Gives 10 health over 5 seconds.'] }, Burger: { e: ['Gives 50 health over 5 seconds.'] } } };
+  const inv2 = new Map([['Meat', 1], ['Carrot', 2], ['Bun', 1]]);
+  assert.deepEqual((await exactBag(inv2, T2)).actions.map((a) => a.out.n), ['Stew']);
+  assert.deepEqual((await exactBag(inv2, T2, { by: 'heal' })).actions.map((a) => a.out.n), ['Burger']);
+  assert.deepEqual((await exactBag(inv2, T2, { must: 'Burger' })).actions.map((a) => a.out.n), ['Burger']);
+});

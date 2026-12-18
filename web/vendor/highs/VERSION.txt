@@ -1,0 +1,1 @@
+highs 1.16.1 (npm), https://github.com/ERGO-Code/highs-js, MIT. Files copied unchanged from the npm package's build/.

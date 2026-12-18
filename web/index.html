@@ -69,7 +69,7 @@
 
 <script type="module">
 import { PICK } from './match.js';
-import { matchRecipes, flows, routes, score, byScore, recipeUses, clearBag } from './cook.js';
+import { matchRecipes, flows, routes, score, byScore, recipeUses, clearBag, bagActs, bagLP, bagResult } from './cook.js';
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
@@ -210,17 +210,41 @@ function drawBag(inv, rs) {
   by.onchange = () => { bagBy = by.value; fill(); };
   must.onchange = () => { bagMust = must.value; fill(); };
   const out = el('div'); sec.append(opts, out);
-  const fill = () => { out.innerHTML = ''; out.append(bagEl(inv, clearBag(inv, D, { ok: small, rs, by: bagBy, must: bagMust || null }))); };
+  const fill = async () => {
+    const o = { by: bagBy, must: bagMust || null }, r = clearBag(inv, D, { ok: small, rs, ...o }), id = ++bagRun;
+    const show = (r, note) => { out.innerHTML = ''; out.append(bagEl(inv, r, note)); };
+    // The quick search answers at once; if it couldn't check every combination, the exact solver (HiGHS, in a
+    // worker) replaces it when done. Its answer is kept only if it is at least as good and can be cooked in order.
+    if (r.exact || !r.actions.length) return show(r, '.');
+    show(r, ' (best found so far; checking every combination…)');
+    const bag = bagActs(inv, D, { ok: small, rs }), s = await solveExact(bagLP(bag, o));
+    if (id !== bagRun) return; // options or picks changed meanwhile
+    if (s.error) return show(r, ` (best found; the exact check failed: ${s.error}).`);
+    const ex = { ...bagResult(bag, new Map(bag.acts.map((a, j) => [a, s.x[j] || 0]))), exact: s.proven, solver: 'highs' };
+    const key = (p) => (bagBy === 'heal' ? [p.heal, p.used] : [p.used, p.heal]), [a1, a2] = key(ex), [b1, b2] = key(r);
+    if (!ex.cookable || (must.value && !ex.actions.some((a) => a.route.target === must.value)) || a1 < b1 || (a1 === b1 && a2 < b2))
+      return show(r, ' (best found; the exact check found nothing better).');
+    show(ex, s.proven ? ' (checked every combination: this is the best possible).' : ' (best found by the exact check within its time limit).');
+  };
   fill();
 }
-function bagEl(inv, r) {
+// Exact Clear my bag runs in its own worker, started the first time it is needed (it loads a 4 MB solver).
+let bagWorker, bagRun = 0, solveN = 0;
+const solveExact = (lp) => new Promise((ok) => {
+  bagWorker ||= new Worker('bag.worker.js', { type: 'module' });
+  const id = ++solveN;
+  const on = ({ data }) => { if (data.id === id) { bagWorker.removeEventListener('message', on); ok(data); } };
+  bagWorker.addEventListener('message', on);
+  bagWorker.onerror = (e) => { e.preventDefault(); bagWorker.removeEventListener('message', on); bagWorker = null; ok({ error: 'could not load the solver' }); };
+  bagWorker.postMessage({ id, lp });
+});
+function bagEl(inv, r, note) {
   lastBag = r;
   const total = [...inv.values()].reduce((a, b) => a + b, 0);
   if (!r.actions.length) return el('p', '', 'Nothing to cook with these ingredients yet.');
   const box = el('div', 'bag');
   const leftN = [...r.left.values()].reduce((a, b) => a + b, 0);
-  box.append(el('p', '', `Cook these to leave ${leftN} of your ${total} items (${r.heal} healing in total)` +
-    (r.exact ? '.' : ' (best found; your bag has too many combinations to check them all).')));
+  box.append(el('p', '', `Cook these to leave ${leftN} of your ${total} items (${r.heal} healing in total)` + note));
   const ol = el('ol');
   for (const a of r.actions) {
     const li = el('li'), b = el('b');
@@ -311,7 +335,7 @@ $('debug').onclick = async () => {
     options: { small: $('small').checked, sort: sortMode(), withOne: $('withOne').checked, bagBy, bagMust },
     items: found.map((f) => ({ g: f.g, box: [f.b.x, f.b.y, f.b.w, f.b.h], pick: f.pick, top: f.top.slice(0, 3).map((t) => `${t.name}:${t.d.toFixed(3)}`) })),
     inventory: lastInv && Object.fromEntries(lastInv),
-    clearBag: lastBag && { heal: lastBag.heal, exact: lastBag.exact, mustFailed: lastBag.mustFailed,
+    clearBag: lastBag && { heal: lastBag.heal, exact: lastBag.exact, mustFailed: lastBag.mustFailed, solver: lastBag.solver || 'search',
       actions: lastBag.actions.map((a) => `${a.times}x ${a.route.target}${a.mid ? ' (ingredient)' : ''}: ` +
         a.route.steps.map((st) => st.uses.map((u) => `${u.n} x${u.q}`).join(' + ') + ' -> ' + st.out.map((o) => `${o.n} x${o.q}`).join(' + ')).join(' | ')),
       left: Object.fromEntries(lastBag.left) },

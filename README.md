@@ -33,6 +33,7 @@ Open <http://127.0.0.1:8080/web/> (port 8000 for Python). Upload a screenshot, o
 - **Full screenshots work.** Every inventory grid on screen (your bag, storage, a trader) is read, and their items are pooled.
 - **Any resolution.** The page measures the grid size from the screenshot, so display size and DPI don't matter.
 - **Fix mistakes.** Every found item has a drop-down to correct it. Unclear boxes (scenery, clothes, tools) are tucked into a closed list per grid.
+- **Clear my bag** plans which dishes to cook to leave the fewest items (or get the most healing). A quick search answers at once; for big bags an exact solver ([HiGHS](https://highs.dev/), 4 MB of WebAssembly, loaded only then) checks every combination and replaces it with the best possible plan.
 
 ### Known limits
 
@@ -52,6 +53,8 @@ node tools/fetch-icons.js    # download the icons for the new data into web/icon
 web/index.html     the page
 web/match.js       grid detection and icon matching
 web/cook.js        recipe logic: cook now, plans, scores, clear my bag
+web/bag.solve.js   exact clear my bag with HiGHS (bag.worker.js runs it off the page)
+web/vendor/highs/  HiGHS solver, copied from the highs npm package (see VERSION.txt)
 web/icons/         wiki item icons
 web/fixtures/      test screenshots
 data/recipes.json  recipes, groups, effects and item sizes, scraped from the wiki
@@ -62,5 +65,6 @@ tools/             scraper and icon downloader
 
 - Started from [SULFUR Interactive Cookbook](https://github.com/SnailMango/sulfur-interactive-cookbook) by SnailMango (the scraper and recipe data).
 - Code: [MIT](LICENSE).
+- [HiGHS](https://highs.dev/) / [highs-js](https://github.com/ERGO-Code/highs-js): MIT, see `web/vendor/highs/LICENSE`.
 - Recipe data, descriptions and icons: community wiki <https://sulfur.wiki.gg>. Check the licence in the wiki footer (usually CC BY-SA) and keep the attribution.
 - *SULFUR* names, icons and images: © Perfect Random.

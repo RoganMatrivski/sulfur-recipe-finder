@@ -150,19 +150,7 @@ export const recipeUses = (r, inv, D) => r.in.reduce((s, i) => s + Math.min(i.q,
 // search nodes it stops and reports exact: false.
 // shortcut: only the routes routes() kept per dish (keep option) are tried, not every possible one.
 export function clearBag(inv, D, { limit = 200000, ok = () => true, by = 'used', must = null, rs = routes(inv, D, { ok, maxMiss: 0, keep: 3 }) } = {}) {
-  const names = [...inv.keys()], at = new Map(names.map((n, k) => [n, k]));
-  const vec = (pairs) => { const v = new Array(names.length).fill(0); for (const [n, q] of pairs) { if (!at.has(n)) return null; v[at.get(n)] += q; } return v; };
-  let acts = [];
-  for (const r of rs.flatMap((r) => [r, ...(r.alts || [])])) {
-    const c = r.miss.length ? null : vec(r.take);
-    if (c && ok(r.target)) acts.push({ route: r, c, out: r.out, used: r.used, heal: score(r.out, D).total });
-  }
-  // c: what the dish takes from stock; v: net change (an intermediate gives its result back).
-  const pooled = new Set(acts.flatMap((a) => a.route.take.map(([n]) => n)));
-  for (const a of acts) {
-    a.v = a.c.slice();
-    if (pooled.has(a.out.n)) { a.v[at.get(a.out.n)] -= a.out.q; a.used -= a.out.q; a.heal = 0; a.mid = true; }
-  }
+  const bag = bagActs(inv, D, { ok, rs }), { names, start } = bag, acts = bag.acts.slice();
   // Makers of an intermediate must come before the dishes using it (the search only goes forward through acts):
   // deeper intermediates first. shortcut: cycles between intermediates are cut, so such a chain may be missed.
   const height = new Map(), h = (n, seen = new Set()) => {
@@ -172,8 +160,8 @@ export function clearBag(inv, D, { limit = 200000, ok = () => true, by = 'used',
     const v = 1 + Math.max(0, ...acts.filter((a) => a.mid && a.route.take.some(([t]) => t === n)).map((a) => h(a.out.n, seen)));
     height.set(n, v); return v;
   };
-  const better = by === 'heal' ? (a, b) => a.heal > b.heal || (a.heal === b.heal && a.used > b.used)
-    : (a, b) => a.used > b.used || (a.used === b.used && a.heal > b.heal);
+  const better = by === 'heal' ? (a, b) => a.heal > b.heal || (a.heal === b.heal && a.net > b.net)
+    : (a, b) => a.net > b.net || (a.net === b.net && a.heal > b.heal);
   const lvl = (a) => (a.mid ? h(a.out.n) : 0);
   acts.sort((a, b) => lvl(b) - lvl(a) || (better(a, b) ? -1 : better(b, a) ? 1 : 0));
   // Branch and bound over combinations (actions in non-decreasing order, so each is tried once). A branch is cut
@@ -187,47 +175,94 @@ export function clearBag(inv, D, { limit = 200000, ok = () => true, by = 'used',
     rate[j] = Math.max(rate[j + 1], acts[j].mid ? 0 : acts[j].heal / sum(acts[j].c));
   }
   const grow = acts.reduce((g, a) => (a.mid ? g * Math.max(1, a.out.q / sum(a.c)) : g), 1);
-  const main = by === 'heal' ? (p) => p.heal : (p) => p.used;
+  const main = by === 'heal' ? (p) => p.heal : (p) => p.net;
   const bound = (k, stock) => { let s = 0; for (let x = 0; x < N; x++) if (reach[k][x]) s += stock[x]; return by === 'heal' ? s * grow * rate[k] : s; };
-  let nodes = 0, exact = true, best = null, noMid = false;
+  let nodes = 0, cut = false, best = null, noMid = false;
   const list = [];
-  const go = (k, stock, used, heal) => {
-    if (++nodes > limit) { exact = false; return; }
-    const cur = { used, heal };
-    if (!best || better(cur, best)) best = { used, heal, list: list.slice() };
+  const go = (k, stock, net, heal) => {
+    if (++nodes > limit) { cut = true; return; }
+    const cur = { net, heal };
+    if (!best || better(cur, best)) best = { net, heal, list: list.slice() };
     if (main(cur) + bound(k, stock) < main(best)) return;
     for (let j = k; j < acts.length && nodes <= limit; j++) {
       const a = acts[j];
       if ((noMid && a.mid) || a.c.some((q, x) => q > stock[x])) continue;
       for (let x = 0; x < N; x++) stock[x] -= a.v[x];
-      list.push(j); go(j, stock, used + a.used, heal + a.heal); list.pop();
+      list.push(j); go(j, stock, net + a.net, heal + a.heal); list.pop();
       for (let x = 0; x < N; x++) stock[x] += a.v[x];
     }
   };
-  const start = names.map((n) => inv.get(n));
-  let mustFailed = false;
+  let exact = true, mustFailed = false;
   // Final dishes alone first (half the budget): intermediates come first in acts, so without this the search
   // can spend its whole budget on plans built around them before it finds a good plain one to cut against.
-  const run = (k, stock, used, heal) => {
-    const all = limit; limit = all / 2; noMid = true; go(k, stock.slice(), used, heal);
-    const miss = !exact; nodes = 0; exact = true; limit = all; noMid = false; go(k, stock, used, heal);
-    exact = exact && !miss;
+  // Only the full second pass decides whether the answer is proven.
+  const run = (stock, net, heal) => {
+    noMid = true; nodes = limit / 2; go(0, stock.slice(), net, heal);
+    noMid = false; nodes = 0; cut = false; go(0, stock, net, heal);
+    if (cut) exact = false;
   };
-  if (!must) run(0, start, 0, 0);
+  if (!must) run(start.slice(), 0, 0);
   else {
     // Each kept route of the must dish, then the best plan for what is left; the search limit is per route.
     const own = acts.map((a, j) => j).filter((j) => acts[j].route.target === must && !acts[j].c.some((q, x) => q > start[x]));
-    for (const j of own) {
-      nodes = 0; list.push(j);
-      run(0, start.map((s, x) => s - acts[j].v[x]), acts[j].used, acts[j].heal);
-      list.pop();
-    }
+    for (const j of own) { list.push(j); run(start.map((s, x) => s - acts[j].v[x]), acts[j].net, acts[j].heal); list.pop(); }
     mustFailed = !own.length;
   }
-  if (!best || (must && !best.list.length)) best = { used: 0, heal: 0, list: [] };
-  const counts = new Map(); for (const j of best.list) counts.set(j, (counts.get(j) || 0) + 1);
-  const left = new Map(inv); for (const j of best.list) acts[j].v.forEach((q, x) => { if (q) left.set(names[x], left.get(names[x]) - q); });
-  acts.forEach((a) => (a.used = a.route.used)); // report what each dish takes, not its net
+  if (!best || (must && !best.list.length)) best = { list: [] };
+  const counts = new Map(); for (const j of best.list) counts.set(acts[j], (counts.get(acts[j]) || 0) + 1);
+  return { ...bagResult(bag, counts), exact, mustFailed };
+}
+
+// The dishes Clear my bag can choose from: every kept route (best + alts) with nothing missing that passes ok.
+// c: what one cook takes from stock; v: net change of stock (an intermediate gives its result back); used: c's
+// total; net: v's total; heal: total healing, 0 for an intermediate. names/start: the stock's items and amounts.
+// A dish whose result another dish takes from the bag (Spice Mix, Mystery Meat...) is an intermediate.
+export function bagActs(inv, D, { ok = () => true, rs = routes(inv, D, { ok, maxMiss: 0, keep: 3 }) } = {}) {
+  const names = [...inv.keys()], at = new Map(names.map((n, k) => [n, k]));
+  const vec = (pairs) => { const v = new Array(names.length).fill(0); for (const [n, q] of pairs) { if (!at.has(n)) return null; v[at.get(n)] += q; } return v; };
+  const acts = [];
+  for (const r of rs.flatMap((r) => [r, ...(r.alts || [])])) {
+    const c = r.miss.length ? null : vec(r.take);
+    if (c && ok(r.target)) acts.push({ route: r, c, v: c, out: r.out, used: r.used, net: r.used, heal: score(r.out, D).total, mid: false });
+  }
+  const pooled = new Set(acts.flatMap((a) => a.route.take.map(([n]) => n)));
+  for (const a of acts) if (pooled.has(a.out.n)) {
+    a.v = a.c.slice(); a.v[at.get(a.out.n)] -= a.out.q; a.net -= a.out.q; a.heal = 0; a.mid = true;
+  }
+  return { names, start: names.map((n) => inv.get(n)), acts };
+}
+
+// A plan from {act -> times}: the actions in an order they can be cooked (an intermediate before the dishes
+// using it), net items cleared, healing and what is left. cookable: false if no such order exists, which the
+// exact solver's answer could in theory hit (it doesn't see cooking order).
+export function bagResult({ names, start, acts }, counts) {
+  const stock = start.slice(), todo = [...counts].filter(([, t]) => t > 0).map(([a, t]) => [a, t]), order = [];
+  for (let moved = true; moved;) {
+    moved = false;
+    for (const p of todo) while (p[1] && p[0].c.every((q, x) => q <= stock[x])) {
+      p[0].v.forEach((q, x) => (stock[x] -= q)); p[1]--; moved = true; if (!order.includes(p[0])) order.push(p[0]);
+    }
+  }
+  let net = 0, heal = 0; for (const [a, t] of counts) { net += a.net * t; heal += a.heal * t; }
+  const left = new Map(names.map((n, x) => [n, start[x]]));
+  for (const [a, t] of counts) a.v.forEach((q, x) => { if (q) left.set(names[x], left.get(names[x]) - q * t); });
   for (const [n, q] of left) if (!q) left.delete(n);
-  return { actions: [...counts].map(([j, times]) => ({ ...acts[j], times })), used: best.used, heal: best.heal, left, exact, mustFailed };
+  return { actions: order.map((a) => ({ ...a, times: counts.get(a) })), used: net, heal, left, cookable: todo.every(([, t]) => !t) };
+}
+
+// Clear my bag as a whole-number program for an exact solver (HiGHS, in bag.worker.js), in CPLEX LP format:
+// x_j = how many times to cook acts[j]; stock never goes negative (an intermediate's result counts as stock);
+// maximize the main goal. `secondary` maximizes the other goal with the main one held at __FLOOR__ or better,
+// so ties are broken the same way as clearBag.
+// shortcut: like clearBag, only the routes routes() kept are choices; cycles between intermediates are not ruled out.
+export function bagLP({ start, acts }, { by = 'used', must = null } = {}) {
+  const lin = (co) => co.map((q, j) => (q ? `${q < 0 ? '-' : '+'} ${Math.abs(q)} x${j}` : '')).filter(Boolean).join(' ') || '0 x0';
+  const netC = acts.map((a) => a.net), healC = acts.map((a) => a.heal);
+  const [first, second] = by === 'heal' ? [healC, netC] : [netC, healC];
+  const rows = start.map((s, x) => [acts.map((a) => a.v[x]), s]).filter(([co]) => co.some(Boolean)).map(([co, s], k) => ` s${k}: ${lin(co)} <= ${s}`);
+  if (must) rows.push(` must: ${lin(acts.map((a) => (a.route.target === must ? 1 : 0)))} >= 1`);
+  const top = start.reduce((x, y) => x + y, 0);
+  const tail = `Bounds\n${acts.map((a, j) => ` 0 <= x${j} <= ${top}`).join('\n')}\nGenerals\n ${acts.map((a, j) => `x${j}`).join(' ')}\nEnd`;
+  const lp = (obj, extra) => `Maximize\n obj: ${lin(obj)}\nSubject To\n${[...rows, ...extra].join('\n') || ' none: 0 x0 >= 0'}\n${tail}`;
+  return { primary: lp(first, []), secondary: lp(second, [` floor: ${lin(first)} >= __FLOOR__`]) };
 }
