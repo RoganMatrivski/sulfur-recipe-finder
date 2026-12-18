@@ -46,6 +46,8 @@
   <p>…or press <kbd>Ctrl</kbd>+<kbd>V</kbd> to paste one. Everything runs in this page; the image is not sent anywhere.</p>
 </div>
 <p id="status" role="status">Loading recipe data…</p>
+<p class="opts"><button id="debug" hidden>Copy debug info</button> <span id="debugMsg" role="status"></span></p>
+<textarea id="debugText" hidden readonly rows="8" style="width:100%" aria-label="Debug info"></textarea>
 <progress id="busy" hidden aria-label="Working"></progress>
 <h2 hidden id="itemsH">Found items (fix any wrong ones)</h2>
 <div id="items"></div>
@@ -72,7 +74,8 @@ import { matchRecipes, flows, routes, score, byScore, recipeUses, clearBag } fro
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const NONE = '';
-let D, ICONS, found = [];
+let D, ICONS, found = [], gridsInfo = [], imgSize = null, lastInv = null, lastBag = null;
+let bagBy = 'used', bagMust = ''; // Clear my bag options, kept while the screenshot or picks change
 const NOISE = 0.4; // a box matching nothing better than this is shown as unclear
 
 const loadImg = (src) => new Promise((ok, bad) => { const i = new Image(); i.onload = () => ok(i); i.onerror = bad; i.src = src; });
@@ -105,7 +108,8 @@ async function analyse(src) {
   const img = pixels(await loadImg(src)), id = runId + 1;
   const { grids } = await detectAsync(img);
   if (id !== runId) return; // a newer screenshot is being read
-  $('busy').hidden = true;
+  $('busy').hidden = true; $('debug').hidden = false;
+  gridsInfo = grids.map((g) => g.grid); imgSize = [img.width, img.height];
   found = grids.flatMap(({ items }, g) => items.map(({ b, top }) => ({ b, top, g, pick: top[0].d < PICK ? top[0].name : NONE })));
   const sure = found.filter((f) => f.top[0].d < NOISE).length;
   $('status').textContent = `${grids[0].grid ? `${grids.length} grid(s) found` : 'No grid found, scanned the whole image'}: ${sure} items.`;
@@ -194,9 +198,25 @@ function stepsEl(r, cls) {
 
 // Which dishes to cook together to use up the most of your bag.
 function drawBag(inv, rs) {
-  const res = $('res'), r = clearBag(inv, D, { ok: small, rs }), total = [...inv.values()].reduce((a, b) => a + b, 0);
-  res.append(el('h2', '', 'Clear my bag'));
-  if (!r.actions.length) { res.append(el('p', '', 'Nothing to cook with these ingredients yet.')); return; }
+  const res = $('res'), sec = el('section');
+  res.append(el('h2', '', 'Clear my bag'), sec);
+  const dishes = [...new Set(rs.filter((r) => !r.miss.length).map((r) => r.target))].sort();
+  if (!dishes.includes(bagMust)) bagMust = '';
+  const opts = el('p', 'opts'), by = el('select'), must = el('select');
+  by.append(new Option('most items used', 'used'), new Option('most healing', 'heal')); by.value = bagBy;
+  must.append(new Option('— anything —', '')); for (const n of dishes) must.append(new Option(n, n)); must.value = bagMust;
+  const lab = (text, input) => { const l = el('label', '', text + ' '); l.append(input); return l; };
+  opts.append(lab('Aim for', by), ' ', lab('Must include', must));
+  by.onchange = () => { bagBy = by.value; fill(); };
+  must.onchange = () => { bagMust = must.value; fill(); };
+  const out = el('div'); sec.append(opts, out);
+  const fill = () => { out.innerHTML = ''; out.append(bagEl(inv, clearBag(inv, D, { ok: small, rs, by: bagBy, must: bagMust || null }))); };
+  fill();
+}
+function bagEl(inv, r) {
+  lastBag = r;
+  const total = [...inv.values()].reduce((a, b) => a + b, 0);
+  if (!r.actions.length) return el('p', '', 'Nothing to cook with these ingredients yet.');
   const box = el('div', 'bag');
   box.append(el('p', '', `Cook these to use ${r.used} of your ${total} items (${r.heal} healing in total)` +
     (r.exact ? '.' : ' (best found; your bag has too many combinations to check them all).')));
@@ -211,7 +231,7 @@ function drawBag(inv, rs) {
   }
   box.append(ol);
   box.append(el('div', 'why', r.left.size ? 'Left over: ' + [...r.left].map(([n, q]) => `${n} ×${q}`).join(', ') : 'Nothing left over.'));
-  res.append(box);
+  return box;
 }
 
 // Routes (from cook.js route()) as collapsible cards: multi-step dishes, and dishes one ingredient away.
@@ -234,6 +254,7 @@ function drawRecipes() {
   const inv = new Map();
   // shortcut: each found item counts as 1 (stack numbers are not read)
   for (const f of found) if (D.ingredients.includes(f.pick)) inv.set(f.pick, (inv.get(f.pick) || 0) + 1);
+  lastInv = inv; lastBag = null;
   $('flow').hidden = $('sortP').hidden = !inv.size;
   if (!inv.size) { if (found.length) res.append(el('p', '', 'No ingredients recognised. Pick them in the lists above.')); return; }
   const now = matchRecipes(inv, D).now.filter((r) => small(r.out[0].n));
@@ -249,13 +270,13 @@ function drawRecipes() {
 }
 
 // Mermaid is loaded only when a chart is drawn, so recognition still works offline.
-let mermaid, lastInv, drawN = 0;
+let mermaid, flowInv, drawN = 0;
 // Mermaid's sankey parser only accepts printable ASCII, even quoted: fold Pølse -> Polse, Pâté -> Pate, 1×1 -> 1x1.
 // Quoted because names can contain commas.
 const ascii = (v) => v.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/ø/g, 'o').replace(/Ø/g, 'O').replace(/×/g, 'x').replace(/[^\x20-\x7e]/g, '?');
 const csv = (v) => '"' + ascii(v).replace(/"/g, '""') + '"';
 async function drawFlow(inv) {
-  lastInv = inv;
+  flowInv = inv;
   const chart = $('chart'), n = ++drawN;
   const rows = flows(inv, D, { oneAway: $('withOne').checked });
   if (!rows.length) { chart.textContent = 'Nothing to cook yet with these ingredients.'; return; }
@@ -273,11 +294,28 @@ async function drawFlow(inv) {
     if (n === drawN) chart.textContent = 'Could not draw the chart (' + (e.message || e) + '). The recipes are listed below.';
   }
 }
-$('withOne').onchange = () => lastInv && drawFlow(lastInv);
+$('withOne').onchange = () => flowInv && drawFlow(flowInv);
 $('sort').onchange = $('small').onchange = () => drawRecipes();
 // "Only 1×1": the final dish must fit one cell (intermediate steps may be bigger; they are eaten right away).
 // Dishes with no known size are hidden too, so nothing big slips through.
 const small = (n) => !$('small').checked || String(D.info[n]?.s) === '1,1';
+
+// Everything needed to reproduce a report, without the screenshot itself: what was found where, the picks,
+// the options and what Clear my bag chose.
+$('debug').onclick = async () => {
+  const info = {
+    page: location.href, when: new Date().toISOString(), ua: navigator.userAgent, dpr: devicePixelRatio,
+    data: { recipes: D.recipes.length, icons: ICONS.length }, image: imgSize, grids: gridsInfo,
+    options: { small: $('small').checked, sort: sortMode(), withOne: $('withOne').checked, bagBy, bagMust },
+    items: found.map((f) => ({ g: f.g, box: [f.b.x, f.b.y, f.b.w, f.b.h], pick: f.pick, top: f.top.slice(0, 3).map((t) => `${t.name}:${t.d.toFixed(3)}`) })),
+    inventory: lastInv && Object.fromEntries(lastInv),
+    clearBag: lastBag && { used: lastBag.used, heal: lastBag.heal, exact: lastBag.exact, mustFailed: lastBag.mustFailed,
+      actions: lastBag.actions.map((a) => `${a.times}x ${a.route.target}: ` + a.route.steps.map((st) => st.uses.map((u) => `${u.n} x${u.q}`).join(' + ')).join(' | ')) },
+  };
+  const text = JSON.stringify(info, null, 1);
+  try { await navigator.clipboard.writeText(text); $('debugMsg').textContent = 'Copied. Paste it into your report.'; $('debugText').hidden = true; }
+  catch { $('debugText').value = text; $('debugText').hidden = false; $('debugText').select(); $('debugMsg').textContent = 'Could not copy; select the text below and copy it.'; }
+};
 
 $('file').onchange = (e) => { const f = e.target.files[0]; if (f) analyse(URL.createObjectURL(f)); };
 window.addEventListener('paste', (e) => {

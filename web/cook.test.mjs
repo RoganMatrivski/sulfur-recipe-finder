@@ -130,3 +130,16 @@ test('clearBag: uses a dish\'s second route when the best one blocks another dis
   assert.equal(r.used, 3);
   assert.deepEqual(r.actions.map((a) => a.out.n).sort(), ['Omelette', 'Soup']);
 });
+test('clearBag: must-include dish and rank by healing', () => {
+  // Stew eats 3 items and heals 10; Burger eats 2 and heals 50. Both need the Meat.
+  const T = { gm: {}, recipes: [
+    { in: [{ n: 'Meat', q: 1 }, { n: 'Carrot', q: 2 }], out: [{ n: 'Stew', q: 1 }] },
+    { in: [{ n: 'Meat', q: 1 }, { n: 'Bun', q: 1 }], out: [{ n: 'Burger', q: 1 }] }],
+    info: { Stew: { e: ['Gives 10 health over 5 seconds.'], s: [1, 1] }, Burger: { e: ['Gives 50 health over 5 seconds.'], s: [1, 1] } } };
+  const inv = new Map([['Meat', 1], ['Carrot', 2], ['Bun', 1]]);
+  assert.deepEqual(clearBag(inv, T).actions.map((a) => a.out.n), ['Stew']);
+  assert.deepEqual(clearBag(inv, T, { by: 'heal' }).actions.map((a) => a.out.n), ['Burger']);
+  const m = clearBag(inv, T, { must: 'Burger' });
+  assert.deepEqual([m.actions.map((a) => a.out.n), m.used, m.mustFailed], [['Burger'], 2, false]);
+  assert.equal(clearBag(inv, T, { must: 'Cake' }).mustFailed, true);
+});

@@ -141,10 +141,12 @@ export function byScore(mode, outOf, D) {
 export const recipeUses = (r, inv, D) => r.in.reduce((s, i) => s + Math.min(i.q, have(i, inv, D)), 0);
 // "Clear my bag": the set of dishes (each made by its route(), possibly repeated)
 // that together consume the most items from inv without over-using any. Ties go to more total healing.
+// by: 'heal' ranks by total healing first (ties: more items used). must: a dish name that has to be in the
+// plan (its best-scoring route is chosen together with the rest); if it can't be made, mustFailed is set.
 // Searches combinations (greedy picks can block better ones), remembering explored states; after `limit`
 // search nodes it stops and reports exact: false.
 // shortcut: only the routes routes() kept per dish (keep option) are tried, not every possible one.
-export function clearBag(inv, D, { limit = 200000, ok = () => true, rs = routes(inv, D, { ok, maxMiss: 0, keep: 3 }) } = {}) {
+export function clearBag(inv, D, { limit = 200000, ok = () => true, by = 'used', must = null, rs = routes(inv, D, { ok, maxMiss: 0, keep: 3 }) } = {}) {
   const names = [...inv.keys()], at = new Map(names.map((n, k) => [n, k]));
   const vec = (pairs) => { const v = new Array(names.length).fill(0); for (const [n, q] of pairs) { if (!at.has(n)) return null; v[at.get(n)] += q; } return v; };
   const acts = [];
@@ -152,9 +154,10 @@ export function clearBag(inv, D, { limit = 200000, ok = () => true, rs = routes(
     const v = r.miss.length ? null : vec(r.take);
     if (v && ok(r.target)) acts.push({ route: r, v, out: r.out, used: r.used, heal: score(r.out, D).total });
   }
-  acts.sort((a, b) => b.used - a.used || b.heal - a.heal);
+  const better = by === 'heal' ? (a, b) => a.heal > b.heal || (a.heal === b.heal && a.used > b.used)
+    : (a, b) => a.used > b.used || (a.used === b.used && a.heal > b.heal);
+  acts.sort((a, b) => (better(a, b) ? -1 : better(b, a) ? 1 : 0));
   const memo = new Map(); let nodes = 0, exact = true;
-  const better = (a, b) => a.used > b.used || (a.used === b.used && a.heal > b.heal);
   // Best combination using actions k.. (non-decreasing order, so each combination is tried once).
   const go = (k, stock) => {
     const key = k + '|' + stock.join();
@@ -171,9 +174,22 @@ export function clearBag(inv, D, { limit = 200000, ok = () => true, rs = routes(
     memo.set(key, best);
     return best;
   };
-  const best = go(0, names.map((n) => inv.get(n)));
+  const start = names.map((n) => inv.get(n));
+  let best = { used: 0, heal: 0, list: [] }, mustFailed = false;
+  if (!must) best = go(0, start);
+  else {
+    // Each kept route of the must dish, then the best plan for what is left; the search limit is per route.
+    const own = acts.map((a, j) => j).filter((j) => acts[j].route.target === must);
+    for (const j of own) {
+      nodes = 0;
+      const sub = go(0, start.map((s, x) => s - acts[j].v[x]));
+      const cand = { used: sub.used + acts[j].used, heal: sub.heal + acts[j].heal, list: [j, ...sub.list] };
+      if (best.list.length === 0 || better(cand, best)) best = cand;
+    }
+    mustFailed = !own.length;
+  }
   const counts = new Map(); for (const j of best.list) counts.set(j, (counts.get(j) || 0) + 1);
   const left = new Map(inv); for (const j of best.list) acts[j].v.forEach((q, x) => { if (q) left.set(names[x], left.get(names[x]) - q); });
   for (const [n, q] of left) if (!q) left.delete(n);
-  return { actions: [...counts].map(([j, times]) => ({ ...acts[j], times })), used: best.used, heal: best.heal, left, exact };
+  return { actions: [...counts].map(([j, times]) => ({ ...acts[j], times })), used: best.used, heal: best.heal, left, exact, mustFailed };
 }
