@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SULFUR Cookbook: screenshot to recipes</title>
+<style>
+  body { font: 15px/1.4 system-ui, sans-serif; background: #16181c; color: #e8e6e1; max-width: 1000px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 20px; color: #f0b54a; }
+  h2 { font-size: 16px; margin: 20px 0 8px; color: #f0b54a; }
+  .drop { border: 2px dashed #555; border-radius: 8px; padding: 20px; text-align: center; }
+  .drop:focus-within { border-color: #f0b54a; }
+  .items { display: flex; flex-wrap: wrap; gap: 8px; }
+  .grid { margin: 8px 0; } .grid h3, .grid summary { font-size: 1em; margin: 4px 0; }
+  .item { background: #23262c; border-radius: 6px; padding: 6px; display: flex; gap: 6px; align-items: center; }
+  .item canvas, .item img { width: 40px; height: 40px; object-fit: contain; }
+  .item.off { opacity: .45; }
+  select { background: #111; color: inherit; border: 1px solid #444; border-radius: 4px; max-width: 190px; }
+  .rec { background: #23262c; border-radius: 6px; padding: 6px 10px; margin: 4px 0; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .rec img { width: 22px; height: 22px; vertical-align: middle; }
+  .miss { color: #e57373; }
+  .why { width: 100%; font-size: 12px; color: #999; }
+  details.plan { background: #23262c; border-radius: 6px; padding: 6px 10px; margin: 4px 0; }
+  details.plan summary { cursor: pointer; }
+  details.plan summary img, details.plan li img { width: 22px; height: 22px; vertical-align: middle; }
+  details.plan ol { margin: 6px 0; padding-left: 22px; }
+  details.plan li { margin: 3px 0; }
+  .made { color: #8fd6a0; }
+  .warn { color: #f0b54a; font-size: 13px; }
+  .stat { width: 100%; font-size: 13px; color: #c9c4b8; }
+  .stat .eff { color: #9ab8d6; }
+  .bag { background: #23262c; border: 1px solid #f0b54a55; border-radius: 6px; padding: 8px 12px; }
+  .bag li { margin: 4px 0; }
+  .bag li img { width: 22px; height: 22px; vertical-align: middle; }
+  .bag .steps { font-size: 13px; color: #bbb; }
+  #status { color: #999; }
+  #chart svg { max-width: 100%; height: auto; }
+  .opts { color: #bbb; font-size: 14px; }
+</style>
+</head>
+<body>
+<h1>SULFUR Cookbook: screenshot to recipes</h1>
+<div class="drop">
+  <label>Upload an inventory screenshot: <input type="file" id="file" accept="image/*"></label>
+  <p>…or press <kbd>Ctrl</kbd>+<kbd>V</kbd> to paste one. Everything runs in this page; the image is not sent anywhere.</p>
+</div>
+<p id="status" role="status">Loading recipe data…</p>
+<h2 hidden id="itemsH">Found items (fix any wrong ones)</h2>
+<div id="items"></div>
+<div id="flow" hidden>
+  <h2>Recipe flow</h2>
+  <p class="opts">Left: what you have. Right: what it makes, then what that makes.
+    <label><input type="checkbox" id="withOne"> also show dishes one ingredient away</label></p>
+  <div id="chart"></div>
+</div>
+<p class="opts" id="sortP" hidden><label>Sort dishes by
+  <select id="sort">
+    <option value="cell">Heal per inventory cell</option>
+    <option value="total">Total heal per craft</option>
+    <option value="uses">Uses most of your items</option>
+    <option value="steps">Fewest steps</option>
+  </select></label></p>
+<div id="res"></div>
+
+<script type="module">
+import { detect, PICK } from './match.js';
+import { matchRecipes, flows, plans, score, byScore, recipeUses, planUses, clearBag } from './cook.js';
+
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const NONE = '';
+let D, ICONS, found = [];
+const NOISE = 0.4; // a box matching nothing better than this is shown as unclear
+
+const loadImg = (src) => new Promise((ok, bad) => { const i = new Image(); i.onload = () => ok(i); i.onerror = bad; i.src = src; });
+const pixels = (img) => { const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+  const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(img, 0, 0); return x.getImageData(0, 0, c.width, c.height); };
+const icon = (n) => { const i = el('img'); i.alt = ''; const f = D.icons[n]; if (f) i.src = 'icons/' + encodeURIComponent(f); return i; };
+
+async function init() {
+  D = await (await fetch('../data/recipes.json')).json();
+  const names = Object.keys(D.icons);
+  ICONS = (await Promise.all(names.map(async (name) => {
+    try { return { name, img: pixels(await loadImg('icons/' + encodeURIComponent(D.icons[name]))), size: D.info[name]?.s }; } catch { return null; }
+  }))).filter(Boolean);
+  $('status').textContent = `Ready: ${D.recipes.length} recipes, ${ICONS.length} icons. Upload or paste a screenshot.`;
+}
+
+async function analyse(src) {
+  $('status').textContent = 'Looking for items…';
+  const img = pixels(await loadImg(src));
+  const { grids } = detect(img, ICONS, 5);
+  found = grids.flatMap(({ items }, g) => items.map(({ b, top }) => ({ b, top, g, pick: top[0].d < PICK ? top[0].name : NONE })));
+  const sure = found.filter((f) => f.top[0].d < NOISE).length;
+  $('status').textContent = `${grids[0].grid ? `${grids.length} grid(s) found` : 'No grid found, scanned the whole image'}: ${sure} items.`;
+  drawItems(img);
+  drawRecipes();
+}
+
+function drawItems(img) {
+  const box = $('items'); box.innerHTML = ''; $('itemsH').hidden = !found.length;
+  // One block per grid (bag, storage, trader...); boxes that match nothing well (scene behind see-through cells,
+  // clothes, tools) go in a closed "unclear" list so they don't bury the real items.
+  const blocks = new Map();
+  const into = (f) => {
+    const key = f.g + (f.top[0].d < NOISE ? '' : 'x');
+    if (!blocks.has(key)) {
+      const wrap = f.top[0].d < NOISE ? el('section', 'grid') : el('details', 'grid');
+      const n = found.filter((o) => o.g === f.g && (o.top[0].d < NOISE) === (f.top[0].d < NOISE)).length;
+      wrap.append(el(f.top[0].d < NOISE ? 'h3' : 'summary', '', f.top[0].d < NOISE ? `Grid ${f.g + 1}: ${n} items` : `Grid ${f.g + 1}: ${n} unclear boxes (probably not items)`));
+      const list = el('div', 'items'); wrap.append(list); blocks.set(key, list);
+    }
+    return blocks.get(key);
+  };
+  found.slice().sort((a, b) => a.g - b.g || (a.top[0].d >= NOISE) - (b.top[0].d >= NOISE)).forEach((f) => into(f));
+  for (const list of blocks.values()) box.append(list.parentNode);
+  found.forEach((f, k) => {
+    const d = el('div', 'item'), c = el('canvas'); c.width = f.b.w; c.height = f.b.h;
+    c.getContext('2d').putImageData(img, -f.b.x, -f.b.y, f.b.x, f.b.y, f.b.w, f.b.h);
+    c.setAttribute('aria-hidden', 'true');
+    const s = el('select'); s.setAttribute('aria-label', `Item ${k + 1}`);
+    s.append(new Option('— not an ingredient —', NONE));
+    for (const t of f.top) s.append(new Option(t.name, t.name));
+    const more = el('optgroup'); more.label = 'All ingredients';
+    for (const n of [...D.ingredients].sort()) more.append(new Option(n, n));
+    s.append(more);
+    s.value = f.pick;
+    const ic = icon(f.pick);
+    const sync = () => { d.classList.toggle('off', !D.ingredients.includes(f.pick)); ic.src = f.pick && D.icons[f.pick] ? 'icons/' + encodeURIComponent(D.icons[f.pick]) : ''; };
+    s.onchange = () => { f.pick = s.value; sync(); drawRecipes(); };
+    sync();
+    d.append(c, ic, s); into(f).append(d);
+  });
+}
+
+// "❤ 35 over 10s · 2×1 · 17.5 per cell · ×3 = 105 total" plus any other effects of the dish.
+function statEl(out) {
+  const s = score(out, D), d = el('div', 'stat'), bits = [];
+  bits.push(s.heal ? `❤ ${s.heal} over ${s.secs}s` : 'no healing');
+  bits.push(s.size ? `${s.size[0]}×${s.size[1]} cells` : 'size ?');
+  if (s.perCell != null && s.heal) bits.push(`${+s.perCell.toFixed(1)} per cell`);
+  if (s.heal) bits.push(out.q > 1 ? `×${out.q} = ${s.total} total` : `${s.total} total`);
+  d.append(bits.join(' · '));
+  if (s.other.length) d.append(' · ', el('span', 'eff', s.other.join('; ')));
+  return d;
+}
+const sortMode = () => $('sort').value;
+// 'uses' = most inventory items consumed first, ties by heal per cell; other modes as byScore.
+const sorter = (mode, outOf, usesOf) => {
+  const base = byScore(mode === 'uses' ? 'cell' : mode, outOf, D);
+  return mode === 'uses' ? (a, b) => usesOf(b) - usesOf(a) || base(a, b) : base;
+};
+
+function recEl(r, used) {
+  const d = el('div', 'rec');
+  r.in.forEach((i, k) => { if (k) d.append('+'); const s = el('span', r.missing?.includes(i) ? 'miss' : ''); s.append(icon(i.n), ` ${i.n} ×${i.q}`); d.append(s); });
+  d.append('→');
+  r.out.forEach((o) => { const s = el('b'); s.append(icon(o.n), ` ${o.n} ×${o.q}`); d.append(s); });
+  d.append(statEl(r.out[0]));
+  if (used != null) d.lastChild.append(` · uses ${used} of your items`);
+  if (r.missing) d.append(el('div', 'why', 'Missing: ' + r.missing.map((i) => `${i.n} ×${i.q}`).join(', ')));
+  return d;
+}
+
+// Which dishes to cook together to use up the most of your bag.
+function drawBag(inv) {
+  const res = $('res'), r = clearBag(inv, D), total = [...inv.values()].reduce((a, b) => a + b, 0);
+  res.append(el('h2', '', 'Clear my bag'));
+  if (!r.actions.length) { res.append(el('p', '', 'Nothing to cook with these ingredients yet.')); return; }
+  const box = el('div', 'bag');
+  box.append(el('p', '', `Cook these to use ${r.used} of your ${total} items (${r.heal} healing in total)` +
+    (r.exact ? '.' : ' (best found; your bag has too many combinations to check them all).')));
+  const ol = el('ol');
+  for (const a of r.actions) {
+    const li = el('li'), b = el('b');
+    b.append(`${a.times}× `, icon(a.out.n), ` ${a.out.n}`);
+    li.append(b, ` (makes ${a.out.q * a.times}, uses ${a.used * a.times} items)`);
+    const line = (rec, uses) => uses.map((u) => `${u.n} ×${u.q}`).join(' + ') + ' → ' + rec.out.map((o) => `${o.n} ×${o.q}`).join(', ');
+    const how = a.kind === 'plan' ? a.plan.steps.map((st, k) => `${k + 1}. ${line(st.rec, st.uses)}`).join('   ') : line(a.rec, a.rec.in);
+    li.append(el('div', 'steps', (a.times > 1 ? 'each time: ' : '') + how));
+    ol.append(li);
+  }
+  box.append(ol);
+  box.append(el('div', 'why', r.left.size ? 'Left over: ' + [...r.left].map(([n, q]) => `${n} ×${q}`).join(', ') : 'Nothing left over.'));
+  res.append(box);
+}
+
+// Multi-step chains: "1. A + B -> Y, 2. Y + C -> X". Single-step dishes are already in "Cook now".
+function drawPlans(inv) {
+  const res = $('res'), mode = sortMode();
+  const final = (p) => p.steps[p.steps.length - 1].rec.out.find((o) => o.n === p.target) || { n: p.target, q: 1 };
+  const multi = plans(inv, D).filter((p) => p.steps.length > 1)
+    .sort(mode === 'steps' ? (a, b) => a.steps.length - b.steps.length : sorter(mode, final, planUses));
+  res.append(el('h2', '', `Step-by-step (${multi.length})`));
+  if (!multi.length) { res.append(el('p', '', 'No multi-step dishes with these ingredients; see "Cook now" below.')); return; }
+  multi.forEach((p, k) => {
+    const d = el('details', 'plan'); d.open = k < 3;
+    const sm = el('summary'); sm.append(icon(p.target), ' ', el('b', '', p.target), ` · ${p.steps.length} steps · uses ${planUses(p)} of your items`);
+    if (p.short.length) sm.append(' ', el('span', 'warn', '⚠ needs ' + p.short.map((x) => `${x.q} more ${x.n}`).join(', ')));
+    const ol = el('ol'), made = new Set(p.steps.flatMap((s) => s.rec.out.map((o) => o.n)));
+    for (const { rec, uses } of p.steps) {
+      const li = el('li');
+      uses.forEach((u, j) => { if (j) li.append(' + '); const s = el('span', made.has(u.n) ? 'made' : ''); s.append(icon(u.n), ` ${u.n} ×${u.q}`); li.append(s); });
+      li.append(' → ');
+      rec.out.forEach((o) => { const b = el('b'); b.append(icon(o.n), ` ${o.n} ×${o.q}`); li.append(b); });
+      ol.append(li);
+    }
+    d.append(sm, statEl(final(p)), ol, el('div', 'why', 'Green = something you cooked in an earlier step.'));
+    res.append(d);
+  });
+}
+
+function drawRecipes() {
+  const res = $('res'); res.innerHTML = '';
+  const inv = new Map();
+  // shortcut: each found item counts as 1 (stack numbers are not read)
+  for (const f of found) if (D.ingredients.includes(f.pick)) inv.set(f.pick, (inv.get(f.pick) || 0) + 1);
+  $('flow').hidden = $('sortP').hidden = !inv.size;
+  if (!inv.size) { if (found.length) res.append(el('p', '', 'No ingredients recognised. Pick them in the lists above.')); return; }
+  const { now, one } = matchRecipes(inv, D);
+  drawFlow(inv);
+  drawBag(inv);
+  drawPlans(inv);
+  for (const [title, list] of [['Cook now', now], ['One ingredient away', one]]) {
+    res.append(el('h2', '', `${title} (${list.length})`));
+    if (!list.length) res.append(el('p', '', 'Nothing.'));
+    [...list].sort(sorter(sortMode(), (r) => r.out[0], (r) => recipeUses(r, inv, D))).slice(0, 80).forEach((r) => res.append(recEl(r, recipeUses(r, inv, D))));
+  }
+}
+
+// Mermaid is loaded only when a chart is drawn, so recognition still works offline.
+let mermaid, lastInv, drawN = 0;
+// Mermaid's sankey parser only accepts printable ASCII, even quoted: fold Pølse -> Polse, Pâté -> Pate, 1×1 -> 1x1.
+// Quoted because names can contain commas.
+const ascii = (v) => v.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/ø/g, 'o').replace(/Ø/g, 'O').replace(/×/g, 'x').replace(/[^\x20-\x7e]/g, '?');
+const csv = (v) => '"' + ascii(v).replace(/"/g, '""') + '"';
+async function drawFlow(inv) {
+  lastInv = inv;
+  const chart = $('chart'), n = ++drawN;
+  const rows = flows(inv, D, { oneAway: $('withOne').checked });
+  if (!rows.length) { chart.textContent = 'Nothing to cook yet with these ingredients.'; return; }
+  try {
+    if (!mermaid) {
+      mermaid = (await import('https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs')).default;
+      mermaid.initialize({ startOnLoad: false, theme: 'dark' });
+    }
+    const nodes = new Set(rows.flatMap((r) => [r[0], r[1]])).size;
+    const cfg = { sankey: { width: 960, height: Math.max(300, nodes * 22), showValues: false, linkColor: 'source', nodeAlignment: 'justify' } };
+    const text = `%%{init: ${JSON.stringify(cfg)}}%%\nsankey-beta\n` + rows.map(([a, b, v]) => `${csv(a)},${csv(b)},${v}`).join('\n');
+    const { svg } = await mermaid.render('flow' + n, text);
+    if (n === drawN) { chart.innerHTML = svg; chart.querySelector('svg')?.setAttribute('aria-label', 'Recipe flow chart; the same recipes are listed below.'); }
+  } catch (e) {
+    if (n === drawN) chart.textContent = 'Could not draw the chart (' + (e.message || e) + '). The recipes are listed below.';
+  }
+}
+$('withOne').onchange = () => lastInv && drawFlow(lastInv);
+$('sort').onchange = () => drawRecipes();
+
+$('file').onchange = (e) => { const f = e.target.files[0]; if (f) analyse(URL.createObjectURL(f)); };
+window.addEventListener('paste', (e) => {
+  const it = [...e.clipboardData.items].find((i) => i.type.startsWith('image/'));
+  if (it) analyse(URL.createObjectURL(it.getAsFile()));
+});
+
+await init();
+// Debug/self-check: ?test=<image url> analyses that image on load and logs the picks.
+const t = new URLSearchParams(location.search).get('test');
+if (t) { await analyse(t); document.body.dataset.result = JSON.stringify(found.map((f) => [f.b.x, f.b.y, f.b.w, f.b.h, f.top.slice(0, 3).map((x) => x.name + ':' + x.d.toFixed(3))])); }
+</script>
+</body>
+</html>
