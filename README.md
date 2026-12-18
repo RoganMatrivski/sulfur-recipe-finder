@@ -20,7 +20,9 @@ Everything runs in your browser. Nothing is uploaded and no AI service is used.
 
 ## Use it
 
-Serve the repo root with any static file server, then open `/web/`:
+**Online:** <https://roganmatrivski.github.io/sulfur-recipe-finder/>
+
+**Locally:** serve the repo root with any static file server, then open `/web/`:
 
 ```
 miniserve .                  # or: python -m http.server
