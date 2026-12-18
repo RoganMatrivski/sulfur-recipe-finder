@@ -89,3 +89,10 @@ test('clearBag: repeats a recipe when stock allows, counts plans without interme
   assert.equal(r.used, 6); // 2× (Sawdust×2 -> Paper, Herbs + Paper -> Admiral White)
   assert.equal(r.left.size, 0);
 });
+test('clearBag: skips dishes the filter rejects', () => {
+  const T = { gm: {}, info: {}, recipes: [
+    { in: [{ n: 'A', q: 2 }], out: [{ n: 'Big', q: 1 }] },
+    { in: [{ n: 'A', q: 1 }], out: [{ n: 'Small', q: 1 }] }] };
+  const r = clearBag(new Map([['A', 2]]), T, undefined, (n) => n !== 'Big');
+  assert.deepEqual(r.actions.map((a) => [a.out.n, a.times]), [['Small', 2]]);
+});

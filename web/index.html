@@ -59,7 +59,8 @@
     <option value="total">Total heal per craft</option>
     <option value="uses">Uses most of your items</option>
     <option value="steps">Fewest steps</option>
-  </select></label></p>
+  </select></label>
+  <label><input type="checkbox" id="small"> only dishes that take 1×1 space</label></p>
 <div id="res"></div>
 
 <script type="module">
@@ -164,7 +165,7 @@ function recEl(r, used) {
 
 // Which dishes to cook together to use up the most of your bag.
 function drawBag(inv) {
-  const res = $('res'), r = clearBag(inv, D), total = [...inv.values()].reduce((a, b) => a + b, 0);
+  const res = $('res'), r = clearBag(inv, D, undefined, small), total = [...inv.values()].reduce((a, b) => a + b, 0);
   res.append(el('h2', '', 'Clear my bag'));
   if (!r.actions.length) { res.append(el('p', '', 'Nothing to cook with these ingredients yet.')); return; }
   const box = el('div', 'bag');
@@ -189,7 +190,7 @@ function drawBag(inv) {
 function drawPlans(inv) {
   const res = $('res'), mode = sortMode();
   const final = (p) => p.steps[p.steps.length - 1].rec.out.find((o) => o.n === p.target) || { n: p.target, q: 1 };
-  const multi = plans(inv, D).filter((p) => p.steps.length > 1)
+  const multi = plans(inv, D).filter((p) => p.steps.length > 1 && small(p.target))
     .sort(mode === 'steps' ? (a, b) => a.steps.length - b.steps.length : sorter(mode, final, planUses));
   res.append(el('h2', '', `Step-by-step (${multi.length})`));
   if (!multi.length) { res.append(el('p', '', 'No multi-step dishes with these ingredients; see "Cook now" below.')); return; }
@@ -221,7 +222,8 @@ function drawRecipes() {
   drawFlow(inv);
   drawBag(inv);
   drawPlans(inv);
-  for (const [title, list] of [['Cook now', now], ['One ingredient away', one]]) {
+  for (let [title, list] of [['Cook now', now], ['One ingredient away', one]]) {
+    list = list.filter((r) => small(r.out[0].n));
     res.append(el('h2', '', `${title} (${list.length})`));
     if (!list.length) res.append(el('p', '', 'Nothing.'));
     [...list].sort(sorter(sortMode(), (r) => r.out[0], (r) => recipeUses(r, inv, D))).slice(0, 80).forEach((r) => res.append(recEl(r, recipeUses(r, inv, D))));
@@ -254,7 +256,10 @@ async function drawFlow(inv) {
   }
 }
 $('withOne').onchange = () => lastInv && drawFlow(lastInv);
-$('sort').onchange = () => drawRecipes();
+$('sort').onchange = $('small').onchange = () => drawRecipes();
+// "Only 1×1": the final dish must fit one cell (intermediate steps may be bigger; they are eaten right away).
+// Dishes with no known size are hidden too, so nothing big slips through.
+const small = (n) => !$('small').checked || String(D.info[n]?.s) === '1,1';
 
 $('file').onchange = (e) => { const f = e.target.files[0]; if (f) analyse(URL.createObjectURL(f)); };
 window.addEventListener('paste', (e) => {

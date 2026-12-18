@@ -136,13 +136,13 @@ export function planUses(p) {
 // Searches combinations (greedy picks can block better ones), remembering explored states; after `limit`
 // search nodes it stops and reports exact: false.
 // shortcut: a group input ("Any Milk") is taken from one member only; plans whose steps would run short are skipped.
-export function clearBag(inv, D, limit = 200000) {
+export function clearBag(inv, D, limit = 200000, ok = () => true) { // ok(name): which final dishes are allowed
   const names = [...inv.keys()], at = new Map(names.map((n, k) => [n, k]));
   const pick = (i) => [i.n, ...(isGroup(i.n, D) ? (D.gm || {})[i.n] || [] : [])].find((n) => inv.get(n)) || i.n;
   const vec = (pairs) => { const v = new Array(names.length).fill(0); for (const [n, q] of pairs) { if (!at.has(n)) return null; v[at.get(n)] += q; } return v; };
   const acts = [], seen = new Set();
   const add = (a, pairs, out) => {
-    const v = vec(pairs); if (!v) return;
+    const v = vec(pairs); if (!v || !ok(out.n)) return;
     const key = v.join() + '>' + out.n + 'x' + out.q; if (seen.has(key)) return; seen.add(key);
     acts.push({ ...a, v, out, used: v.reduce((s, x) => s + x, 0), heal: score(out, D).total });
   };
