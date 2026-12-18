@@ -46,43 +46,62 @@ export function flows(inv, D, { oneAway: withOne = true, rounds = 4 } = {}) {
   return [...links].map(([k, v]) => [...k.split('\0'), v]);
 }
 
-// Step-by-step plans: for every dish reachable from inv (up to `rounds` cooking steps deep), the ordered steps
-// that make it from what you have. Each item uses the recipe that makes it in the fewest steps. The plan is then
-// replayed against real quantities, so "short" lists what you'd run out of (e.g. an Egg needed by two steps).
-// shortcut: a group input ("Any Milk") is taken from one member only, not split across several.
-export function plans(inv, D, rounds = 4) {
-  const have = new Map(inv), how = new Map();
-  for (let r = 0; r < rounds; r++) {
-    const fresh = matchRecipes(have, D).now.filter((rec) => rec.out.some((o) => !how.has(o.n) && !inv.has(o.n)));
-    if (!fresh.length) break;
-    for (const rec of fresh) for (const o of rec.out) if (!how.has(o.n) && !inv.has(o.n)) how.set(o.n, rec);
-    for (const rec of fresh) for (const o of rec.out) have.set(o.n, Math.max(have.get(o.n) || 0, o.q));
-  }
-  // Which item fills input i: the item itself, else a group member you have, else one you can make.
-  const pick = (i) => {
-    const c = [i.n, ...(isGroup(i.n, D) ? (D.gm || {})[i.n] || [] : [])];
-    return c.find((n) => inv.get(n)) || c.find((n) => how.has(n)) || i.n;
-  };
-  const out = [];
-  for (const target of how.keys()) {
-    const steps = [], seen = new Set(), visiting = new Set();
-    const walk = (t) => {
-      const rec = how.get(t);
-      if (!rec || seen.has(rec) || visiting.has(t)) return;
-      visiting.add(t);
-      for (const i of rec.in) { const s = pick(i); if (!inv.has(s)) walk(s); }
-      visiting.delete(t);
-      if (!seen.has(rec)) { seen.add(rec); steps.push({ rec, uses: rec.in.map((i) => ({ n: pick(i), q: i.q })) }); }
-    };
-    walk(target);
-    const stock = new Map(inv), short = new Map();
-    for (const { rec, uses } of steps) {
-      for (const u of uses) { const left = (stock.get(u.n) || 0) - u.q; if (left < 0) short.set(u.n, Math.max(short.get(u.n) || 0, -left)); stock.set(u.n, Math.max(0, left)); }
-      for (const o of rec.out) stock.set(o.n, (stock.get(o.n) || 0) + o.q);
+// Exact route to one dish: the cooking steps that make `target` from inv, using up real quantities, trying every
+// recipe for every item (an item can be taken from inv, cooked, or, up to maxMiss units in all, counted as
+// missing). Best route = fewest missing, then fewest steps, then fewest of your items used.
+// Returns {target, steps: [{rec, uses, out}], miss: [{n, q}], take: [[name, qty from inv]], used, out, exact, alts} or null;
+// alts holds the next keep-1 best routes that take different items from your bag (for "Clear my bag").
+// After `limit` search nodes it keeps the best found so far and sets exact: false.
+// shortcut: a group input ("Any Milk") is filled from one member only, not split across several.
+const producers = new WeakMap();
+export function route(target, inv, D, { depth = 4, maxMiss = 1, limit = 20000, keep = 1 } = {}) {
+  if (!producers.has(D)) { const m = new Map(); for (const r of D.recipes) for (const o of r.out) (m.get(o.n) || m.set(o.n, []).get(o.n)).push(r); producers.set(D, m); }
+  const prod = producers.get(D), set = (st, n, q) => new Map(st).set(n, q);
+  let kept = [], nodes = 0, exact = true; // the `keep` best routes, each using your bag differently
+  const cmp = (a, b) => a.missN - b.missN || a.steps.length - b.steps.length || a.used - b.used;
+  const worst = () => (kept.length >= keep ? kept[kept.length - 1] : null);
+  const pruned = (acc) => { const w = worst(); return acc.miss > maxMiss || (w && (acc.miss > w.missN || (acc.miss === w.missN && acc.steps.length >= w.steps.length))); };
+  // Every way to get q of `name` out of stock st; calls k(stockAfter, acc) for each. mode: 'top' must cook it,
+  // 'member' (one option for a group input) is never counted as missing: the group itself is.
+  const get = (name, q, st, dep, path, acc, k, mode) => {
+    if (++nodes > limit) { exact = false; return; }
+    if (pruned(acc)) return;
+    const have = mode === 'top' ? 0 : st.get(name) || 0;
+    if (have >= q) return k(set(st, name, have - q), acc);
+    const need = q - have, st0 = have ? set(st, name, 0) : st;
+    if (dep > 0 && !path.has(name)) for (const rec of prod.get(name) || []) {
+      const times = Math.ceil(need / rec.out.find((o) => o.n === name).q), p2 = new Set(path).add(name);
+      all(rec.in, times, st0, dep - 1, p2, acc, [], (st2, acc2, uses) => {
+        let st3 = st2; for (const o of rec.out) st3 = set(st3, o.n, (st3.get(o.n) || 0) + o.q * times);
+        k(set(st3, name, st3.get(name) - need), { ...acc2, steps: [...acc2.steps, { rec, uses, out: rec.out.map((o) => ({ n: o.n, q: o.q * times })) }] });
+      });
     }
-    out.push({ target, steps, short: [...short].map(([n, q]) => ({ n, q })) });
-  }
-  return out.sort((a, b) => b.steps.length - a.steps.length || a.target.localeCompare(b.target));
+    if (!mode) k(st0, { ...acc, miss: acc.miss + need, missL: [...acc.missL, { n: name, q: need }] });
+  };
+  const all = (ins, times, st, dep, path, acc, uses, k) => {
+    if (!ins.length) return k(st, acc, uses);
+    const [i, ...rest] = ins, q = i.q * times, next = (c) => (st2, acc2) => all(rest, times, st2, dep, path, acc2, [...uses, { n: c, q }], k);
+    if (isGroup(i.n, D)) for (const c of members(i.n, D)) get(c, q, st, dep, path, acc, next(c), 'member');
+    get(i.n, q, st, dep, path, acc, next(i.n));
+  };
+  get(target, 1, inv, depth, new Set(), { steps: [], miss: 0, missL: [] }, (st, acc) => {
+    if (acc.miss > maxMiss) return;
+    const take = [...inv].map(([n, q]) => [n, q - (st.get(n) || 0)]).filter(([, q]) => q > 0), used = take.reduce((s, [, q]) => s + q, 0);
+    const c = { steps: acc.steps, missN: acc.miss, miss: acc.missL, take, used, key: take.map((t) => t.join('×')).sort().join() + '|' + acc.missL.map((m) => m.n).join() };
+    const same = kept.findIndex((k) => k.key === c.key);
+    if (same >= 0) { if (cmp(c, kept[same]) < 0) kept[same] = c; else return; } else kept.push(c);
+    kept = kept.sort(cmp).slice(0, keep);
+  }, 'top');
+  if (!kept.length) return null;
+  const done = kept.map((b) => ({ target, steps: b.steps, miss: b.miss, take: b.take, used: b.used, out: b.steps[b.steps.length - 1].out.find((o) => o.n === target), exact }));
+  return Object.assign(done[0], { alts: done.slice(1) });
+}
+
+// route() for every dish passing ok(name). onProgress(done, total) is called after each dish.
+export function routes(inv, D, { ok = () => true, onProgress, ...opts } = {}) {
+  const targets = [...new Set(D.recipes.flatMap((r) => r.out.map((o) => o.n)))].filter(ok), out = [];
+  targets.forEach((t, k) => { const r = route(t, inv, D, opts); if (r) out.push(r); onProgress?.(k + 1, targets.length); });
+  return out;
 }
 
 // What eating one of `name` does, from the wiki text: heal amount/duration, other effects, inventory size.
@@ -120,39 +139,18 @@ export function byScore(mode, outOf, D) {
 
 // How many items from your inventory a recipe consumes (what you have of each input, up to what it needs).
 export const recipeUses = (r, inv, D) => r.in.reduce((s, i) => s + Math.min(i.q, have(i, inv, D)), 0);
-// Same for a step-by-step plan: inputs cooked in an earlier step don't come from your inventory.
-export function planUses(p) {
-  const made = new Set();
-  let n = 0;
-  for (const { rec, uses } of p.steps) {
-    for (const u of uses) if (!made.has(u.n)) n += u.q;
-    for (const o of rec.out) made.add(o.n);
-  }
-  return n;
-}
-
-// "Clear my bag": the set of cooking actions (single recipes and multi-step plans, each possibly repeated)
+// "Clear my bag": the set of dishes (each made by its route(), possibly repeated)
 // that together consume the most items from inv without over-using any. Ties go to more total healing.
 // Searches combinations (greedy picks can block better ones), remembering explored states; after `limit`
 // search nodes it stops and reports exact: false.
-// shortcut: a group input ("Any Milk") is taken from one member only; plans whose steps would run short are skipped.
-export function clearBag(inv, D, limit = 200000, ok = () => true) { // ok(name): which final dishes are allowed
+// shortcut: only the routes routes() kept per dish (keep option) are tried, not every possible one.
+export function clearBag(inv, D, { limit = 200000, ok = () => true, rs = routes(inv, D, { ok, maxMiss: 0, keep: 3 }) } = {}) {
   const names = [...inv.keys()], at = new Map(names.map((n, k) => [n, k]));
-  const pick = (i) => [i.n, ...(isGroup(i.n, D) ? (D.gm || {})[i.n] || [] : [])].find((n) => inv.get(n)) || i.n;
   const vec = (pairs) => { const v = new Array(names.length).fill(0); for (const [n, q] of pairs) { if (!at.has(n)) return null; v[at.get(n)] += q; } return v; };
-  const acts = [], seen = new Set();
-  const add = (a, pairs, out) => {
-    const v = vec(pairs); if (!v || !ok(out.n)) return;
-    const key = v.join() + '>' + out.n + 'x' + out.q; if (seen.has(key)) return; seen.add(key);
-    acts.push({ ...a, v, out, used: v.reduce((s, x) => s + x, 0), heal: score(out, D).total });
-  };
-  for (const r of matchRecipes(inv, D).now) add({ kind: 'recipe', rec: r }, r.in.map((i) => [pick(i), i.q]), r.out[0]);
-  for (const p of plans(inv, D)) {
-    if (p.steps.length < 2 || p.short.length) continue;
-    const made = new Set(), pairs = [];
-    for (const { rec, uses } of p.steps) { for (const u of uses) if (!made.has(u.n)) pairs.push([u.n, u.q]); for (const o of rec.out) made.add(o.n); }
-    const last = p.steps[p.steps.length - 1].rec;
-    add({ kind: 'plan', plan: p }, pairs, last.out.find((o) => o.n === p.target) || last.out[0]);
+  const acts = [];
+  for (const r of rs.flatMap((r) => [r, ...(r.alts || [])])) {
+    const v = r.miss.length ? null : vec(r.take);
+    if (v && ok(r.target)) acts.push({ route: r, v, out: r.out, used: r.used, heal: score(r.out, D).total });
   }
   acts.sort((a, b) => b.used - a.used || b.heal - a.heal);
   const memo = new Map(); let nodes = 0, exact = true;

@@ -33,6 +33,7 @@
   .bag li { margin: 4px 0; }
   .bag li img { width: 22px; height: 22px; vertical-align: middle; }
   .bag .steps { font-size: 13px; color: #bbb; }
+  .bag ol.steps { margin: 2px 0; padding-left: 22px; } .bag ol.steps li { margin: 2px 0; }
   #status { color: #999; }
   #chart svg { max-width: 100%; height: auto; }
   .opts { color: #bbb; font-size: 14px; }
@@ -45,6 +46,7 @@
   <p>…or press <kbd>Ctrl</kbd>+<kbd>V</kbd> to paste one. Everything runs in this page; the image is not sent anywhere.</p>
 </div>
 <p id="status" role="status">Loading recipe data…</p>
+<progress id="busy" hidden aria-label="Working"></progress>
 <h2 hidden id="itemsH">Found items (fix any wrong ones)</h2>
 <div id="items"></div>
 <div id="flow" hidden>
@@ -64,8 +66,8 @@
 <div id="res"></div>
 
 <script type="module">
-import { detect, PICK } from './match.js';
-import { matchRecipes, flows, plans, score, byScore, recipeUses, planUses, clearBag } from './cook.js';
+import { PICK } from './match.js';
+import { matchRecipes, flows, routes, score, byScore, recipeUses, clearBag } from './cook.js';
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
@@ -84,13 +86,26 @@ async function init() {
   ICONS = (await Promise.all(names.map(async (name) => {
     try { return { name, img: pixels(await loadImg('icons/' + encodeURIComponent(D.icons[name]))), size: D.info[name]?.s }; } catch { return null; }
   }))).filter(Boolean);
+  worker.postMessage({ icons: ICONS });
   $('status').textContent = `Ready: ${D.recipes.length} recipes, ${ICONS.length} icons. Upload or paste a screenshot.`;
 }
 
+// Recognition takes a second or more; it runs in a worker so the page doesn't freeze. Replies to an older
+// screenshot (pasted twice quickly) are ignored.
+const worker = new Worker('match.worker.js', { type: 'module' });
+let runId = 0;
+const detectAsync = (img) => new Promise((ok) => {
+  const id = ++runId;
+  worker.addEventListener('message', function on({ data }) { if (data.id === id) { worker.removeEventListener('message', on); ok(data); } });
+  worker.postMessage({ id, img });
+});
+
 async function analyse(src) {
-  $('status').textContent = 'Looking for items…';
-  const img = pixels(await loadImg(src));
-  const { grids } = detect(img, ICONS, 5);
+  $('status').textContent = 'Looking for items…'; $('busy').hidden = false;
+  const img = pixels(await loadImg(src)), id = runId + 1;
+  const { grids } = await detectAsync(img);
+  if (id !== runId) return; // a newer screenshot is being read
+  $('busy').hidden = true;
   found = grids.flatMap(({ items }, g) => items.map(({ b, top }) => ({ b, top, g, pick: top[0].d < PICK ? top[0].name : NONE })));
   const sure = found.filter((f) => f.top[0].d < NOISE).length;
   $('status').textContent = `${grids[0].grid ? `${grids.length} grid(s) found` : 'No grid found, scanned the whole image'}: ${sure} items.`;
@@ -154,18 +169,32 @@ const sorter = (mode, outOf, usesOf) => {
 
 function recEl(r, used) {
   const d = el('div', 'rec');
-  r.in.forEach((i, k) => { if (k) d.append('+'); const s = el('span', r.missing?.includes(i) ? 'miss' : ''); s.append(icon(i.n), ` ${i.n} ×${i.q}`); d.append(s); });
+  r.in.forEach((i, k) => { if (k) d.append('+'); const s = el('span'); s.append(icon(i.n), ` ${i.n} ×${i.q}`); d.append(s); });
   d.append('→');
   r.out.forEach((o) => { const s = el('b'); s.append(icon(o.n), ` ${o.n} ×${o.q}`); d.append(s); });
   d.append(statEl(r.out[0]));
   if (used != null) d.lastChild.append(` · uses ${used} of your items`);
-  if (r.missing) d.append(el('div', 'why', 'Missing: ' + r.missing.map((i) => `${i.n} ×${i.q}`).join(', ')));
   return d;
 }
 
+// One cooking step into `li`: "A ×1 + B ×2 → X ×1", with icons; items cooked in an earlier step are green,
+// missing ones red.
+function step(li, { uses, out }, made, missing = new Set()) {
+  uses.forEach((u, j) => { if (j) li.append(' + '); const s = el('span', made.has(u.n) ? 'made' : missing.has(u.n) ? 'miss' : ''); s.append(icon(u.n), ` ${u.n} ×${u.q}`); li.append(s); });
+  li.append(' → ');
+  out.forEach((o) => { const b = el('b'); b.append(icon(o.n), ` ${o.n} ×${o.q}`); li.append(b); });
+  return li;
+}
+// A route's steps: one line for a single step, else a numbered list.
+function stepsEl(r, cls) {
+  const made = new Set(r.steps.flatMap((st) => st.out.map((o) => o.n))), missing = new Set(r.miss.map((m) => m.n));
+  if (r.steps.length === 1) return step(el('div', cls), r.steps[0], made, missing);
+  const ol = el('ol', cls); for (const st of r.steps) ol.append(step(el('li'), st, made, missing)); return ol;
+}
+
 // Which dishes to cook together to use up the most of your bag.
-function drawBag(inv) {
-  const res = $('res'), r = clearBag(inv, D, undefined, small), total = [...inv.values()].reduce((a, b) => a + b, 0);
+function drawBag(inv, rs) {
+  const res = $('res'), r = clearBag(inv, D, { ok: small, rs }), total = [...inv.values()].reduce((a, b) => a + b, 0);
   res.append(el('h2', '', 'Clear my bag'));
   if (!r.actions.length) { res.append(el('p', '', 'Nothing to cook with these ingredients yet.')); return; }
   const box = el('div', 'bag');
@@ -176,9 +205,8 @@ function drawBag(inv) {
     const li = el('li'), b = el('b');
     b.append(`${a.times}× `, icon(a.out.n), ` ${a.out.n}`);
     li.append(b, ` (makes ${a.out.q * a.times}, uses ${a.used * a.times} items)`);
-    const line = (rec, uses) => uses.map((u) => `${u.n} ×${u.q}`).join(' + ') + ' → ' + rec.out.map((o) => `${o.n} ×${o.q}`).join(', ');
-    const how = a.kind === 'plan' ? a.plan.steps.map((st, k) => `${k + 1}. ${line(st.rec, st.uses)}`).join('   ') : line(a.rec, a.rec.in);
-    li.append(el('div', 'steps', (a.times > 1 ? 'each time: ' : '') + how));
+    if (a.times > 1) li.append(el('div', 'steps', 'each time:'));
+    li.append(stepsEl(a.route, 'steps'));
     ol.append(li);
   }
   box.append(ol);
@@ -186,27 +214,17 @@ function drawBag(inv) {
   res.append(box);
 }
 
-// Multi-step chains: "1. A + B -> Y, 2. Y + C -> X". Single-step dishes are already in "Cook now".
-function drawPlans(inv) {
+// Routes (from cook.js route()) as collapsible cards: multi-step dishes, and dishes one ingredient away.
+function drawRoutes(title, list, empty) {
   const res = $('res'), mode = sortMode();
-  const final = (p) => p.steps[p.steps.length - 1].rec.out.find((o) => o.n === p.target) || { n: p.target, q: 1 };
-  const multi = plans(inv, D).filter((p) => p.steps.length > 1 && small(p.target))
-    .sort(mode === 'steps' ? (a, b) => a.steps.length - b.steps.length : sorter(mode, final, planUses));
-  res.append(el('h2', '', `Step-by-step (${multi.length})`));
-  if (!multi.length) { res.append(el('p', '', 'No multi-step dishes with these ingredients; see "Cook now" below.')); return; }
-  multi.forEach((p, k) => {
+  list.sort(mode === 'steps' ? (a, b) => a.steps.length - b.steps.length : sorter(mode, (r) => r.out, (r) => r.used));
+  res.append(el('h2', '', `${title} (${list.length})`));
+  if (!list.length) { res.append(el('p', '', empty)); return; }
+  list.slice(0, 80).forEach((r, k) => {
     const d = el('details', 'plan'); d.open = k < 3;
-    const sm = el('summary'); sm.append(icon(p.target), ' ', el('b', '', p.target), ` · ${p.steps.length} steps · uses ${planUses(p)} of your items`);
-    if (p.short.length) sm.append(' ', el('span', 'warn', '⚠ needs ' + p.short.map((x) => `${x.q} more ${x.n}`).join(', ')));
-    const ol = el('ol'), made = new Set(p.steps.flatMap((s) => s.rec.out.map((o) => o.n)));
-    for (const { rec, uses } of p.steps) {
-      const li = el('li');
-      uses.forEach((u, j) => { if (j) li.append(' + '); const s = el('span', made.has(u.n) ? 'made' : ''); s.append(icon(u.n), ` ${u.n} ×${u.q}`); li.append(s); });
-      li.append(' → ');
-      rec.out.forEach((o) => { const b = el('b'); b.append(icon(o.n), ` ${o.n} ×${o.q}`); li.append(b); });
-      ol.append(li);
-    }
-    d.append(sm, statEl(final(p)), ol, el('div', 'why', 'Green = something you cooked in an earlier step.'));
+    const sm = el('summary'); sm.append(icon(r.target), ' ', el('b', '', r.target), ` · ${r.steps.length} step${r.steps.length > 1 ? 's' : ''} · uses ${r.used} of your items`);
+    if (r.miss.length) sm.append(' ', el('span', 'warn', 'needs ' + r.miss.map((m) => `${m.q} ${m.n}`).join(', ')));
+    d.append(sm, statEl(r.out), stepsEl(r, ''), el('div', 'why', 'Green = something you cooked in an earlier step. Red = what you still need.'));
     res.append(d);
   });
 }
@@ -218,16 +236,16 @@ function drawRecipes() {
   for (const f of found) if (D.ingredients.includes(f.pick)) inv.set(f.pick, (inv.get(f.pick) || 0) + 1);
   $('flow').hidden = $('sortP').hidden = !inv.size;
   if (!inv.size) { if (found.length) res.append(el('p', '', 'No ingredients recognised. Pick them in the lists above.')); return; }
-  const { now, one } = matchRecipes(inv, D);
+  const now = matchRecipes(inv, D).now.filter((r) => small(r.out[0].n));
+  // Every dish: its best route from your bag (up to 1 ingredient missing), plus 2 alternatives for Clear my bag.
+  const rs = routes(inv, D, { ok: small, keep: 3 });
   drawFlow(inv);
-  drawBag(inv);
-  drawPlans(inv);
-  for (let [title, list] of [['Cook now', now], ['One ingredient away', one]]) {
-    list = list.filter((r) => small(r.out[0].n));
-    res.append(el('h2', '', `${title} (${list.length})`));
-    if (!list.length) res.append(el('p', '', 'Nothing.'));
-    [...list].sort(sorter(sortMode(), (r) => r.out[0], (r) => recipeUses(r, inv, D))).slice(0, 80).forEach((r) => res.append(recEl(r, recipeUses(r, inv, D))));
-  }
+  drawBag(inv, rs);
+  drawRoutes('Step-by-step', rs.filter((r) => !r.miss.length && r.steps.length > 1), 'No multi-step dishes with these ingredients; see "Cook now" below.');
+  res.append(el('h2', '', `Cook now (${now.length})`));
+  if (!now.length) res.append(el('p', '', 'Nothing.'));
+  now.sort(sorter(sortMode(), (r) => r.out[0], (r) => recipeUses(r, inv, D))).slice(0, 80).forEach((r) => res.append(recEl(r, recipeUses(r, inv, D))));
+  drawRoutes('One ingredient away', rs.filter((r) => r.miss.length), 'Nothing.');
 }
 
 // Mermaid is loaded only when a chart is drawn, so recognition still works offline.

@@ -34,17 +34,41 @@ test('flows: chains, missing nodes, no cycles', () => {
   for (const n of adj.keys()) assert.ok(dfs(n), 'no cycle through ' + n);
 });
 
-import { plans } from './cook.js';
-test('plans: 2-step chain in order', () => {
-  const p = plans(new Map([['Sawdust', 2], ['Herbs', 1]]), D).find((x) => x.target === 'Admiral White Extra Strong');
-  assert.ok(p, 'Admiral White reachable');
-  assert.deepEqual(p.steps.map((s) => s.rec.out[0].n), ['Paper', 'Admiral White Extra Strong']);
-  assert.deepEqual(p.short, []);
+import { route, routes } from './cook.js';
+test('route: 2-step chain in order, counts only your items', () => {
+  const r = route('Admiral White Extra Strong', new Map([['Sawdust', 2], ['Herbs', 1]]), D);
+  assert.deepEqual(r.steps.map((s) => s.rec.out[0].n), ['Paper', 'Admiral White Extra Strong']);
+  assert.deepEqual(r.miss, []);
+  assert.equal(r.used, 3); // 2 Sawdust + 1 Herbs; the Paper is cooked, not taken from inventory
 });
-test('plans: flags an ingredient needed by two steps', () => {
-  const T = { gm: {}, recipes: [{ in: [{ n: 'A', q: 1 }], out: [{ n: 'Y', q: 1 }] }, { in: [{ n: 'A', q: 1 }, { n: 'Y', q: 1 }], out: [{ n: 'X', q: 1 }] }] };
-  const p = plans(new Map([['A', 1]]), T).find((x) => x.target === 'X');
-  assert.deepEqual(p.short, [{ n: 'A', q: 1 }]);
+test('route: real quantities pick another recipe instead of running short', () => {
+  // X = A + Y. Y can be made from A (but A is needed twice then) or from B.
+  const T = { gm: {}, recipes: [
+    { in: [{ n: 'A', q: 1 }], out: [{ n: 'Y', q: 1 }] },
+    { in: [{ n: 'B', q: 1 }], out: [{ n: 'Y', q: 1 }] },
+    { in: [{ n: 'A', q: 1 }, { n: 'Y', q: 1 }], out: [{ n: 'X', q: 1 }] }] };
+  const r = route('X', new Map([['A', 1], ['B', 1]]), T);
+  assert.deepEqual(r.miss, []);
+  assert.deepEqual(r.take.sort(), [['A', 1], ['B', 1]]);
+  assert.deepEqual(route('X', new Map([['A', 1]]), T).miss, [{ n: 'Y', q: 1 }]); // no B: one short (Y, fewer steps than cooking it)
+});
+test('route: missing counted through chains, groups filled by a member, deep chains', () => {
+  const T = { gm: { 'Any Milk': ['Whole Milk'] }, recipes: [
+    { in: [{ n: 'S', q: 1 }], out: [{ n: 'P', q: 1 }] },
+    { in: [{ n: 'P', q: 1 }], out: [{ n: 'Q', q: 1 }] },
+    { in: [{ n: 'Q', q: 1 }, { n: 'Any Milk', q: 1 }], out: [{ n: 'Z', q: 1 }] }] };
+  const r = route('Z', new Map([['S', 1], ['Whole Milk', 1]]), T);
+  assert.equal(r.steps.length, 3);
+  assert.deepEqual(r.steps[2].uses, [{ n: 'Q', q: 1 }, { n: 'Whole Milk', q: 1 }]);
+  assert.deepEqual(route('Z', new Map([['S', 1]]), T).miss, [{ n: 'Any Milk', q: 1 }]);
+  assert.equal(route('Z', new Map(), T), null); // 2+ missing: over maxMiss
+  assert.equal(route('Z', new Map([['S', 1], ['Whole Milk', 1]]), T, { depth: 2 }).miss.length, 1); // too deep to cook S->P->Q
+});
+test('routes: filter and progress', () => {
+  const seen = [];
+  const rs = routes(new Map([['Sawdust', 2], ['Herbs', 1]]), D, { ok: (n) => n === 'Paper' || n === 'Admiral White Extra Strong', maxMiss: 0, onProgress: (k, n) => seen.push([k, n]) });
+  assert.deepEqual(rs.map((r) => r.target).sort(), ['Admiral White Extra Strong', 'Paper']);
+  assert.deepEqual(seen, [[1, 2], [2, 2]]);
 });
 
 import { stats, byScore } from './cook.js';
@@ -62,10 +86,8 @@ test('byScore: per cell, then total; unknown size last', () => {
   assert.deepEqual([{ n: 'Small', q: 3 }, { n: 'Big', q: 1 }].sort(byScore('total', (o) => o, T)).map((o) => o.n), ['Small', 'Big']); // 30×3 > 60
 });
 
-import { recipeUses, planUses } from './cook.js';
-test('uses: counts inventory items consumed, not intermediates', () => {
-  const p = plans(new Map([['Sawdust', 2], ['Herbs', 1]]), D).find((x) => x.target === 'Admiral White Extra Strong');
-  assert.equal(planUses(p), 3); // 2 Sawdust + 1 Herbs; the Paper is cooked, not taken from inventory
+import { recipeUses } from './cook.js';
+test('uses: counts inventory items a recipe consumes', () => {
   const r = D.recipes.find((r) => r.in.length === 2 && r.in[0].n === 'Herbs' && r.in[1].n === 'Paper');
   assert.equal(recipeUses(r, new Map([['Herbs', 1], ['Paper', 1]]), D), 2);
   assert.equal(recipeUses(r, new Map([['Herbs', 1]]), D), 1); // one-away: only what you have counts
@@ -93,6 +115,18 @@ test('clearBag: skips dishes the filter rejects', () => {
   const T = { gm: {}, info: {}, recipes: [
     { in: [{ n: 'A', q: 2 }], out: [{ n: 'Big', q: 1 }] },
     { in: [{ n: 'A', q: 1 }], out: [{ n: 'Small', q: 1 }] }] };
-  const r = clearBag(new Map([['A', 2]]), T, undefined, (n) => n !== 'Big');
+  const r = clearBag(new Map([['A', 2]]), T, { ok: (n) => n !== 'Big' });
   assert.deepEqual(r.actions.map((a) => [a.out.n, a.times]), [['Small', 2]]);
+});
+test('clearBag: uses a dish\'s second route when the best one blocks another dish', () => {
+  // Soup from Egg+Herbs or Potato+Herbs (same size); Omelette needs the Egg. Best: Soup via Potato, Omelette via Egg.
+  const T = { gm: {}, info: {}, recipes: [
+    { in: [{ n: 'Egg', q: 1 }, { n: 'Herbs', q: 1 }], out: [{ n: 'Soup', q: 1 }] },
+    { in: [{ n: 'Potato', q: 1 }, { n: 'Herbs', q: 1 }], out: [{ n: 'Soup', q: 1 }] },
+    { in: [{ n: 'Egg', q: 1 }], out: [{ n: 'Omelette', q: 1 }] }] };
+  const inv = new Map([['Egg', 1], ['Herbs', 1], ['Potato', 1]]);
+  assert.equal(route('Soup', inv, T, { keep: 3 }).alts.length, 1);
+  const r = clearBag(inv, T);
+  assert.equal(r.used, 3);
+  assert.deepEqual(r.actions.map((a) => a.out.n).sort(), ['Omelette', 'Soup']);
 });
