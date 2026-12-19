@@ -44,6 +44,11 @@
 <div class="drop">
   <label>Upload an inventory screenshot: <input type="file" id="file" accept="image/*"></label>
   <p>…or press <kbd>Ctrl</kbd>+<kbd>V</kbd> to paste one. Everything runs in this page; the image is not sent anywhere.</p>
+  <details><summary>…or paste bag data (JSON) instead</summary>
+    <p>From the exporter mod (see the README), a debug info copy, or typed by hand like <code>{"Egg": 9, "Salt": 2}</code>.</p>
+    <textarea id="bagText" rows="4" style="width:100%" aria-label="Bag data as JSON"></textarea>
+    <button id="bagGo">Use this bag</button>
+  </details>
 </div>
 <p id="status" role="status">Loading recipe data…</p>
 <p class="opts"><button id="debug" hidden>Copy debug info</button> <span id="debugMsg" role="status"></span></p>
@@ -69,7 +74,7 @@
 
 <script type="module">
 import { PICK } from './match.js';
-import { matchRecipes, flows, routes, score, byScore, recipeUses, clearBag, bagActs, bagLP, bagResult, recipeModel } from './cook.js';
+import { matchRecipes, flows, routes, score, byScore, recipeUses, clearBag, bagActs, bagLP, bagResult, recipeModel, parseBag } from './cook.js';
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
@@ -104,6 +109,7 @@ const detectAsync = (img) => new Promise((ok) => {
 });
 
 async function analyse(src) {
+  dataInv = null;
   $('status').textContent = 'Looking for items…'; $('busy').hidden = false;
   const img = pixels(await loadImg(src)), id = runId + 1;
   const { grids } = await detectAsync(img);
@@ -312,11 +318,13 @@ function drawRoutes(title, list, empty) {
   });
 }
 
+// Bag from pasted JSON (exact names and counts); null while the bag comes from a screenshot.
+let dataInv = null;
 function drawRecipes() {
   const res = $('res'); res.innerHTML = '';
-  const inv = new Map();
+  const inv = dataInv ? new Map(dataInv) : new Map();
   // shortcut: each found item counts as 1 (stack numbers are not read)
-  for (const f of found) if (D.ingredients.includes(f.pick)) inv.set(f.pick, (inv.get(f.pick) || 0) + 1);
+  if (!dataInv) for (const f of found) if (D.ingredients.includes(f.pick)) inv.set(f.pick, (inv.get(f.pick) || 0) + 1);
   lastInv = inv; lastBag = null;
   $('flow').hidden = $('sortP').hidden = !inv.size;
   if (!inv.size) { if (found.length) res.append(el('p', '', 'No ingredients recognised. Pick them in the lists above.')); return; }
@@ -389,9 +397,22 @@ $('debug').onclick = async () => {
 };
 
 $('file').onchange = (e) => { const f = e.target.files[0]; if (f) analyse(URL.createObjectURL(f)); };
+function useBagText(text) {
+  let r;
+  try { r = parseBag(text, D); } catch (err) { $('status').textContent = `That is not valid bag data: ${err.message}`; return; }
+  dataInv = r.inv; found = []; gridsInfo = []; imgSize = null;
+  $('items').innerHTML = ''; $('itemsH').hidden = true; $('debug').hidden = false;
+  const n = [...r.inv.values()].reduce((a, b) => a + b, 0);
+  $('status').textContent = `Bag data: ${n} ingredients (${r.inv.size} kinds).` + (r.unknown.length ? ` Not ingredients or unknown: ${r.unknown.join(', ')}.` : '');
+  drawRecipes();
+}
+$('bagGo').onclick = () => useBagText($('bagText').value);
 window.addEventListener('paste', (e) => {
   const it = [...e.clipboardData.items].find((i) => i.type.startsWith('image/'));
-  if (it) analyse(URL.createObjectURL(it.getAsFile()));
+  if (it) return analyse(URL.createObjectURL(it.getAsFile()));
+  // Pasted text outside a text field: treat it as bag data if it looks like JSON.
+  const t = e.clipboardData.getData('text/plain');
+  if (t.trim().startsWith('{') && !e.target.closest?.('textarea, input')) useBagText(t);
 });
 
 await init();

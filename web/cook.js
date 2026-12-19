@@ -366,3 +366,15 @@ export function recipeModel(inv, D, { ok = () => true, by = 'used', must = null 
   };
   return { lp: { primary: lp(first, []), secondary: lp(second, [` floor: ${lin(first)} >= __FLOOR__`]) }, plan, size: { recipes: recs.length, columns: names.length } };
 }
+
+// Pasted bag data → Map name→qty of known ingredients. Accepts {"Egg": 9}, a debug-info blob ({inventory: {...}})
+// or the exporter mod's {items: [{name, qty}]}. Names match case-insensitively; the rest go in `unknown`.
+export function parseBag(text, D) {
+  const j = JSON.parse(text), raw = new Map();
+  const add = (n, q) => raw.set(String(n), (raw.get(String(n)) || 0) + (Number.isFinite(+q) && +q > 0 ? +q : 1));
+  if (Array.isArray(j?.items)) for (const it of j.items) add(it.name, it.qty);
+  else for (const [n, q] of Object.entries(j?.inventory || j || {})) add(n, q);
+  const known = new Map(D.ingredients.map((n) => [n.toLowerCase(), n])), inv = new Map(), unknown = [];
+  for (const [n, q] of raw) { const k = known.get(n.trim().toLowerCase()); if (k) inv.set(k, (inv.get(k) || 0) + q); else unknown.push(n); }
+  return { inv, unknown };
+}

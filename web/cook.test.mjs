@@ -199,3 +199,12 @@ test('shared plan (one choice per recipe): a bulk recipe feeds several dishes; f
     assert.equal(p.heal, 120);
   }
 });
+
+test('parseBag reads plain, debug and mod formats', async () => {
+  const { parseBag } = await import('./cook.js');
+  const D = { ingredients: ['Egg', 'Salt'] };
+  assert.deepEqual([...parseBag('{"egg": 2, "Salt": 1, "Pistol": 1}', D).inv], [['Egg', 2], ['Salt', 1]]);
+  assert.deepEqual(parseBag('{"egg": 2, "Pistol": 1}', D).unknown, ['Pistol']);
+  assert.deepEqual([...parseBag('{"inventory": {"Egg": 3}}', D).inv], [['Egg', 3]]);
+  assert.deepEqual([...parseBag('{"items": [{"name": "Egg", "qty": 2}, {"name": "Egg"}, {"name": "Gun", "qty": 1}]}', D).inv], [['Egg', 3]]);
+});

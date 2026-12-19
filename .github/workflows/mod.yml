@@ -1,0 +1,19 @@
+# Builds the bag exporter mod. Download SulfurBagExport.dll from the run's Artifacts section.
+name: mod
+on:
+  push:
+    paths: ['mod/**', '.github/workflows/mod.yml']
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '8.0.x'
+      - run: dotnet build -c Release mod/SulfurBagExport
+      - uses: actions/upload-artifact@v7
+        with:
+          name: SulfurBagExport
+          path: mod/SulfurBagExport/bin/Release/netstandard2.1/SulfurBagExport.dll
