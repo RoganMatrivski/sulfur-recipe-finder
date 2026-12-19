@@ -330,9 +330,20 @@ export function recipeModel(inv, D, { ok = () => true, by = 'used', must = null 
     const v = (c) => Math.round(sol[c] || 0), stock = new Map(items.map((n) => [n, start(n)]));
     const runs = recs.map((r, j) => v(`x${j}`)), yl = new Map(ys.map((y) => [y, v(y.name)]));
     const steps = [];
+    // Intermediates first: a recipe's depth is 1 + the deepest used recipe that takes its output; finals are 0.
+    const takes = (c, n) => c.in.some((i) => i.n === n || (isGroup(i.n, D) && members(i.n, D).includes(n)));
+    const depth = new Map(), deep = (j, seen = new Set()) => {
+      if (depth.has(j)) return depth.get(j);
+      seen.add(j);
+      let d = 0;
+      recs.forEach((c, k) => { if (runs[k] && !seen.has(k) && recs[j].out.some((o) => takes(c, o.n))) d = Math.max(d, 1 + deep(k, seen)); });
+      seen.delete(j); depth.set(j, d);
+      return d;
+    };
+    const order = recs.map((r, j) => j).filter((j) => runs[j]).sort((a, b) => deep(b) - deep(a));
     for (let moved = true; moved;) {
       moved = false;
-      recs.forEach((r, j) => {
+      order.forEach((j) => { const r = recs[j];
         while (runs[j]) {
           // One run: take each input from stock (a group input from its members, as the solver split it).
           const take = [];

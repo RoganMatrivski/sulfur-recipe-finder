@@ -208,3 +208,11 @@ test('parseBag reads plain, debug and mod formats', async () => {
   assert.deepEqual([...parseBag('{"inventory": {"Egg": 3}}', D).inv], [['Egg', 3]]);
   assert.deepEqual([...parseBag('{"items": [{"name": "Egg", "qty": 2}, {"name": "Egg"}, {"name": "Gun", "qty": 1}]}', D).inv], [['Egg', 3]]);
 });
+
+test('shared plan lists intermediates before the dishes that use them, in one line each', async () => {
+  const T = { gm: {}, recipes: [
+    { in: [{ n: 'Meat', q: 1 }, { n: 'Spice', q: 1 }], out: [{ n: 'Taco', q: 2 }] },
+    { in: [{ n: 'Flesh', q: 2 }], out: [{ n: 'Meat', q: 1 }] }], info: {} };
+  const m = recipeModel(new Map([['Meat', 1], ['Flesh', 2], ['Spice', 2]]), T), p = m.plan((await solveBag(m.lp)).cols);
+  assert.deepEqual(p.steps.map((st) => [st.out[0].n, st.times]), [['Meat', 1], ['Taco', 2]]);
+});
