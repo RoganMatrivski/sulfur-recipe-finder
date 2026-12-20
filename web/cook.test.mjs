@@ -216,3 +216,12 @@ test('shared plan lists intermediates before the dishes that use them, in one li
   const m = recipeModel(new Map([['Meat', 1], ['Flesh', 2], ['Spice', 2]]), T), p = m.plan((await solveBag(m.lp)).cols);
   assert.deepEqual(p.steps.map((st) => [st.out[0].n, st.times]), [['Meat', 1], ['Taco', 2]]);
 });
+
+test('groups follow their label ("X or Y", "except Z"), not the whole category', () => {
+  assert.deepEqual(D.gm['Skimmed Milk or Low Fat Milk'], ['Low Fat Milk', 'Skimmed Milk']);
+  assert.ok(!D.gm['Any Milk, except Buttermilk'].includes('Buttermilk'));
+  assert.ok(!D.gm['Any Flesh except Goblin'].includes('Goblin Flesh'));
+  const shakes = (inv) => matchRecipes(new Map(inv), D).now.filter((r) => r.out[0].n === 'Berry Milkshake').length;
+  assert.equal(shakes([['Berries', 1], ['Buttermilk', 1]]), 0);
+  assert.equal(shakes([['Berries', 1], ['Skimmed Milk', 1]]), 1);
+});

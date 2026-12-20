@@ -237,6 +237,20 @@ def parse_recipes(html):
     return out
 
 
+def group_members(label, cat):
+    """Narrow a category to what a group's label allows: "Skimmed Milk or Low Fat Milk" and "A/B" name their
+    members; "Any Milk, except Buttermilk" drops a member. Other rules ("any same", "cannot be all Peanut") are
+    not modelled: every category member is allowed."""
+    named = [m for m in cat if m.lower() in {p.strip().lower() for p in re.split(r" or |/", label)}]
+    if not label.lower().startswith(("any ", "combination")) and len(named) > 1:
+        return named
+    m = re.search(r"\(?except(?: for)? ([^)]+)\)?", label, re.I)
+    if m:
+        out = m.group(1).strip().lower()
+        return [n for n in cat if out not in n.lower()]
+    return cat
+
+
 def canon(db):
     """Cleans the data: splits quantities from names, merges case variants
     (e.g. 'sugar'/'Sugar'), separates single ingredients from generic groups ('Any ...')."""
@@ -281,7 +295,7 @@ def canon(db):
             ni[c] = f
     db["icons"] = ni
     groups = {x["n"] for r in rec for x in r["in"] if x.get("cat") or x["n"].startswith("Any ")}
-    gm = {x["n"]: db["cats"].get(x["cat"], []) for r in rec for x in r["in"] if x.get("cat")}
+    gm = {x["n"]: group_members(x["n"], db["cats"].get(x["cat"], [])) for r in rec for x in r["in"] if x.get("cat")}
     ing = {x["n"] for r in rec for x in r["in"] if x["n"] not in groups} | {m for ms in db["cats"].values() for m in ms}
     db["ingredients"] = sorted(ing)
     db["items"] = sorted(ing | {x["n"] for r in rec for x in r["out"] if x["n"] not in groups})
